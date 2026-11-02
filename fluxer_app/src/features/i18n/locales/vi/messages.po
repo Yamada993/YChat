@@ -33416,10 +33416,10 @@ msgstr "Hiển thị nút tắt nhúng"
 msgid "Show system tray icon"
 msgstr "Hiện biểu tượng trên khay hệ thống"
 
-#. Settings search entry description. One-line summary of what the setting controls. Fluxer Sans is a font name and must not be translated.
+#. Settings search entry description. One-line summary of what the setting controls. {productName} Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/search_index/AdvancedSettingsIndex.ts
-msgid "Show text in Fluxer Sans, the previous default font, instead of the Windows system font"
-msgstr "Hiển thị văn bản bằng Fluxer Sans, phông chữ mặc định trước đây, thay vì phông chữ hệ thống của Windows"
+msgid "Show text in {productName} Sans, the previous default font, instead of the Windows system font"
+msgstr "Hiển thị văn bản bằng {productName} Sans, phông chữ mặc định trước đây, thay vì phông chữ hệ thống của Windows"
 
 #. Desktop setting description under the colored tray icon toggle on Windows and Linux.
 #: src/features/user/components/modals/tabs/DesktopSettingsTab.tsx
@@ -35498,10 +35498,10 @@ msgstr "Chuyển tài khoản"
 msgid "Switch accounts"
 msgstr "Chuyển tài khoản"
 
-#. Nagbar button that opens the setting for switching the app font back to Fluxer Sans. Fluxer Sans is a font name and must not be translated.
+#. Nagbar button that opens the setting for switching the app font back to {productName} Sans. {productName} Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Switch back to Fluxer Sans"
-msgstr "Chuyển về Fluxer Sans"
+msgid "Switch back to {productName} Sans"
+msgstr "Chuyển về {productName} Sans"
 
 #. Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.
 #: src/features/input/state/input_keybind/shared.ts
@@ -36100,10 +36100,10 @@ msgstr "Định dạng văn bản"
 msgid "Text is rendered with grayscale antialiasing instead of ClearType while transparency is enabled, so it will look softer."
 msgstr "Chữ sẽ được hiển thị với khử răng cưa thang độ xám thay vì ClearType khi bật trong suốt, vì vậy chữ sẽ trông mềm mại hơn."
 
-#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. Fluxer Sans is a font name and must not be translated.
+#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. {productName} Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Text on Windows now uses the system font. You can switch back to Fluxer Sans in settings."
-msgstr "Chữ trên Windows giờ đã dùng font hệ thống. Bạn có thể chuyển lại về Fluxer Sans trong cài đặt."
+msgid "Text on Windows now uses the system font. You can switch back to {productName} Sans in settings."
+msgstr "Chữ trên Windows giờ đã dùng font hệ thống. Bạn có thể chuyển lại về {productName} Sans trong cài đặt."
 
 #. Settings search synonym. Used to match this term when the user types it in the settings search bar.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
@@ -40429,10 +40429,10 @@ msgstr "Sử dụng nhãn dán bên ngoài"
 msgid "Use filters or enter keywords to find messages"
 msgstr "Dùng bộ lọc hoặc nhập từ khóa để tìm tin nhắn"
 
-#. Toggle label and settings search entry for showing app text in the Fluxer Sans font instead of the Windows system font. Fluxer Sans is a font name and must not be translated.
+#. Toggle label and settings search entry for showing app text in the {productName} Sans font instead of the Windows system font. {productName} Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
-msgid "Use Fluxer Sans on Windows"
-msgstr "Sử dụng Fluxer Sans trên Windows"
+msgid "Use {productName} Sans on Windows"
+msgstr "Sử dụng {productName} Sans trên Windows"
 
 #. Short label in the banner uploader. Keep it concise. Keep the tone plain and specific.
 #: src/features/user/utils/UserMessageDescriptors.ts

@@ -14,14 +14,14 @@ import {useLingui} from '@lingui/react/macro';
 import {observer} from 'mobx-react-lite';
 
 const WINDOWS_FONT_CHANGED_DESCRIPTOR = msg({
-	message: 'Text on Windows now uses the system font. You can switch back to Fluxer Sans in settings.',
+	message: 'Text on Windows now uses the system font. You can switch back to {productName} Sans in settings.',
 	comment:
-		'Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. Fluxer Sans is a font name and must not be translated.',
+		'Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. {productName} Sans is a font name and must not be translated.',
 });
 const SWITCH_BACK_DESCRIPTOR = msg({
-	message: 'Switch back to Fluxer Sans',
+	message: 'Switch back to {productName} Sans',
 	comment:
-		'Nagbar button that opens the setting for switching the app font back to Fluxer Sans. Fluxer Sans is a font name and must not be translated.',
+		'Nagbar button that opens the setting for switching the app font back to {productName} Sans. {productName} Sans is a font name and must not be translated.',
 });
 
 export const WindowsFontNagbar = observer(({isMobile}: {isMobile: boolean}) => {

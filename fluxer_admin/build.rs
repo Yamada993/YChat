@@ -530,7 +530,7 @@ fn build_fonts(manifest_dir: &Path, out_dir: &Path) {
     stylesheet.push_str(&format!(
         "/*\n\
          \x20* IBM Plex is licensed under the SIL Open Font License 1.1.\n\
-         \x20* The IBM Plex faces below are Modified Versions renamed to \"Fluxer Sans\", so OFL\n\
+         \x20* The IBM Plex faces below are Modified Versions renamed to \"YChat Sans\", so OFL\n\
          \x20* clause 3 requires the disclosure to travel with them. It is served beside them:\n\
          \x20*   ./{notice}\n\
          \x20*   ./{plex_license}\n\
