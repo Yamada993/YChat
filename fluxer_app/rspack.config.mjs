@@ -40,19 +40,19 @@ const CSS_URL_PATTERN = /url\(\s*['"]?([^'")]+)/gu;
 const DESKTOP_MODULE_ASSET_SOURCES = [
 	{
 		test: /[\\/]fonts[\\/]files[\\/]FluxerSans(JP|KR|SC|TC)[\\/][^\\/]+\.woff2$/u,
-		moduleName: (match) => `fluxer_fonts_${match[1].toLowerCase()}`,
+		moduleName: (match) => `ychat_fonts_${match[1].toLowerCase()}`,
 	},
 	{
 		test: /[\\/]@arborium[\\/]([a-z0-9-]+)[\\/]grammar_bg\.wasm$/u,
-		moduleName: (match) => `fluxer_grammar_${match[1].replace(/-/gu, '_')}`,
+		moduleName: (match) => `ychat_grammar_${match[1].replace(/-/gu, '_')}`,
 	},
 	{
 		test: /[\\/]deepfilternet3[\\/](df_bg\.wasm|[^\\/]+\.tar\.gz)$/u,
-		moduleName: () => 'fluxer_deepfilter',
+		moduleName: () => 'ychat_deepfilter',
 	},
 	{
 		test: /[\\/]onnxruntime-web[\\/]dist[\\/][^\\/]+\.wasm$|[\\/]camera-effects[\\/]models[\\/][^\\/]+\.onnx$/u,
-		moduleName: () => 'fluxer_camera_effects',
+		moduleName: () => 'ychat_camera_effects',
 	},
 ];
 
