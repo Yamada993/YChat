@@ -187,7 +187,7 @@ const PLATFORMS: &[Platform] = &[
     Platform {
         platform: "macos",
         arch: MACOS_UNIVERSAL_ARCH,
-        os: "macos-15",
+        os: "macos-latest",
         electron_arch: MACOS_UNIVERSAL_ARCH,
     },
     Platform {
