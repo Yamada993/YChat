@@ -707,6 +707,15 @@ jobs:
           cargo run --locked --quiet --manifest-path tools/ci/Cargo.toml -- build-desktop
           --step build_module_manifest
 
+      - name: Upload manual package-server payload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ychat-desktop-payload-${{ needs.meta.outputs.build_channel }}-${{ needs.meta.outputs.version }}
+          path: payload_tree
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
       - name: Prepare GitHub release assets
         run: >-
           cargo run --locked --quiet --manifest-path tools/ci/Cargo.toml -- build-desktop
