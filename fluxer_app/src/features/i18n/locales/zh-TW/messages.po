@@ -33416,10 +33416,10 @@ msgstr "顯示「隱藏嵌入內容」按鈕"
 msgid "Show system tray icon"
 msgstr "顯示系統匣圖示"
 
-#. Settings search entry description. One-line summary of what the setting controls. {productName} Sans is a font name and must not be translated.
+#. Settings search entry description. One-line summary of what the setting controls. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/search_index/AdvancedSettingsIndex.ts
-msgid "Show text in {productName} Sans, the previous default font, instead of the Windows system font"
-msgstr "以 {productName} Sans（先前預設字體）顯示文字，而非 Windows 系統字體"
+msgid "Show text in YChat Sans, the previous default font, instead of the Windows system font"
+msgstr "以 YChat Sans（先前預設字體）顯示文字，而非 Windows 系統字體"
 
 #. Desktop setting description under the colored tray icon toggle on Windows and Linux.
 #: src/features/user/components/modals/tabs/DesktopSettingsTab.tsx
@@ -35498,10 +35498,10 @@ msgstr "切換帳號"
 msgid "Switch accounts"
 msgstr "切換帳號"
 
-#. Nagbar button that opens the setting for switching the app font back to {productName} Sans. {productName} Sans is a font name and must not be translated.
+#. Nagbar button that opens the setting for switching the app font back to YChat Sans. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Switch back to {productName} Sans"
-msgstr "切換回 {productName} Sans"
+msgid "Switch back to YChat Sans"
+msgstr "切換回 YChat Sans"
 
 #. Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.
 #: src/features/input/state/input_keybind/shared.ts
@@ -36100,10 +36100,10 @@ msgstr "文字格式"
 msgid "Text is rendered with grayscale antialiasing instead of ClearType while transparency is enabled, so it will look softer."
 msgstr "啟用透明度時，文字會以灰階反鋸齒而非 ClearType 呈現，因此看起來會比較柔和。"
 
-#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Text on Windows now uses the system font. You can switch back to {productName} Sans in settings."
-msgstr "現在 Windows 上的文字會使用系統字體。你可以在設定中切換回 {productName} Sans。"
+msgid "Text on Windows now uses the system font. You can switch back to YChat Sans in settings."
+msgstr "現在 Windows 上的文字會使用系統字體。你可以在設定中切換回 YChat Sans。"
 
 #. Settings search synonym. Used to match this term when the user types it in the settings search bar.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
@@ -40429,10 +40429,10 @@ msgstr "使用外部貼圖"
 msgid "Use filters or enter keywords to find messages"
 msgstr "使用篩選條件或輸入關鍵字來尋找訊息"
 
-#. Toggle label and settings search entry for showing app text in the {productName} Sans font instead of the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Toggle label and settings search entry for showing app text in the YChat Sans font instead of the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
-msgid "Use {productName} Sans on Windows"
-msgstr "在 Windows 上使用 {productName} Sans"
+msgid "Use YChat Sans on Windows"
+msgstr "在 Windows 上使用 YChat Sans"
 
 #. Short label in the banner uploader. Keep it concise. Keep the tone plain and specific.
 #: src/features/user/utils/UserMessageDescriptors.ts

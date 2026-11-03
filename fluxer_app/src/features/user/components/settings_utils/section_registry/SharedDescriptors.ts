@@ -36,9 +36,9 @@ export const SHOW_NEKO_DESCRIPTOR = msg({
 	comment: 'Toggle label and settings search entry for showing the Neko sprite that chases the cursor.',
 });
 export const USE_FLUXER_SANS_ON_WINDOWS_DESCRIPTOR = msg({
-	message: 'Use {productName} Sans on Windows',
+	message: 'Use YChat Sans on Windows',
 	comment:
-		'Toggle label and settings search entry for showing app text in the {productName} Sans font instead of the Windows system font. {productName} Sans is a font name and must not be translated.',
+		'Toggle label and settings search entry for showing app text in the YChat Sans font instead of the Windows system font. YChat Sans is a font name and must not be translated.',
 });
 export const KEEP_NEKO_STILL_DESCRIPTOR = msg({
 	message: 'Keep Neko still',

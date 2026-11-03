@@ -33417,10 +33417,10 @@ msgstr "Rodyti mygtuką „Slėpti įterptąjį turinį“"
 msgid "Show system tray icon"
 msgstr "Rodyti sistemos dėklo piktogramą"
 
-#. Settings search entry description. One-line summary of what the setting controls. {productName} Sans is a font name and must not be translated.
+#. Settings search entry description. One-line summary of what the setting controls. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/search_index/AdvancedSettingsIndex.ts
-msgid "Show text in {productName} Sans, the previous default font, instead of the Windows system font"
-msgstr "Rodyti tekstą „{productName} Sans“ (ankstesnis numatytasis šriftas), o ne „Windows“ sistemos šriftą"
+msgid "Show text in YChat Sans, the previous default font, instead of the Windows system font"
+msgstr "Rodyti tekstą „YChat Sans“ (ankstesnis numatytasis šriftas), o ne „Windows“ sistemos šriftą"
 
 #. Desktop setting description under the colored tray icon toggle on Windows and Linux.
 #: src/features/user/components/modals/tabs/DesktopSettingsTab.tsx
@@ -35499,10 +35499,10 @@ msgstr "Perjungti paskyrą"
 msgid "Switch accounts"
 msgstr "Keisti paskyras"
 
-#. Nagbar button that opens the setting for switching the app font back to {productName} Sans. {productName} Sans is a font name and must not be translated.
+#. Nagbar button that opens the setting for switching the app font back to YChat Sans. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Switch back to {productName} Sans"
-msgstr "Grįžti prie „{productName} Sans“"
+msgid "Switch back to YChat Sans"
+msgstr "Grįžti prie „YChat Sans“"
 
 #. Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.
 #: src/features/input/state/input_keybind/shared.ts
@@ -36101,10 +36101,10 @@ msgstr "Teksto formatavimas"
 msgid "Text is rendered with grayscale antialiasing instead of ClearType while transparency is enabled, so it will look softer."
 msgstr "Kai įjungtas skaidrumas, tekstas glotninamas pilkųjų tonų metodu, o ne ClearType, todėl atrodys švelnesnis."
 
-#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Text on Windows now uses the system font. You can switch back to {productName} Sans in settings."
-msgstr "Tekstas „Windows“ dabar naudoja sistemos šriftą. Nustatymuose galite grįžti prie „{productName} Sans“."
+msgid "Text on Windows now uses the system font. You can switch back to YChat Sans in settings."
+msgstr "Tekstas „Windows“ dabar naudoja sistemos šriftą. Nustatymuose galite grįžti prie „YChat Sans“."
 
 #. Settings search synonym. Used to match this term when the user types it in the settings search bar.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
@@ -40430,10 +40430,10 @@ msgstr "Naudoti išorinius lipdukus"
 msgid "Use filters or enter keywords to find messages"
 msgstr "Norėdami rasti žinutes, naudokite filtrus arba įveskite raktinius žodžius"
 
-#. Toggle label and settings search entry for showing app text in the {productName} Sans font instead of the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Toggle label and settings search entry for showing app text in the YChat Sans font instead of the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
-msgid "Use {productName} Sans on Windows"
-msgstr "Naudoti „{productName} Sans“ sistemoje „Windows“"
+msgid "Use YChat Sans on Windows"
+msgstr "Naudoti „YChat Sans“ sistemoje „Windows“"
 
 #. Short label in the banner uploader. Keep it concise. Keep the tone plain and specific.
 #: src/features/user/utils/UserMessageDescriptors.ts

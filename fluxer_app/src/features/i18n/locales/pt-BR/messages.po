@@ -33416,10 +33416,10 @@ msgstr "Mostrar botão para ocultar conteúdos incorporados"
 msgid "Show system tray icon"
 msgstr "Mostrar ícone na bandeja do sistema"
 
-#. Settings search entry description. One-line summary of what the setting controls. {productName} Sans is a font name and must not be translated.
+#. Settings search entry description. One-line summary of what the setting controls. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/search_index/AdvancedSettingsIndex.ts
-msgid "Show text in {productName} Sans, the previous default font, instead of the Windows system font"
-msgstr "Mostrar texto em {productName} Sans, a fonte padrão anterior, em vez da fonte do sistema do Windows"
+msgid "Show text in YChat Sans, the previous default font, instead of the Windows system font"
+msgstr "Mostrar texto em YChat Sans, a fonte padrão anterior, em vez da fonte do sistema do Windows"
 
 #. Desktop setting description under the colored tray icon toggle on Windows and Linux.
 #: src/features/user/components/modals/tabs/DesktopSettingsTab.tsx
@@ -35498,10 +35498,10 @@ msgstr "Mudar de conta"
 msgid "Switch accounts"
 msgstr "Trocar de conta"
 
-#. Nagbar button that opens the setting for switching the app font back to {productName} Sans. {productName} Sans is a font name and must not be translated.
+#. Nagbar button that opens the setting for switching the app font back to YChat Sans. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Switch back to {productName} Sans"
-msgstr "Voltar para {productName} Sans"
+msgid "Switch back to YChat Sans"
+msgstr "Voltar para YChat Sans"
 
 #. Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.
 #: src/features/input/state/input_keybind/shared.ts
@@ -36100,10 +36100,10 @@ msgstr "Formatação de texto"
 msgid "Text is rendered with grayscale antialiasing instead of ClearType while transparency is enabled, so it will look softer."
 msgstr "O texto é renderizado com antisserrilhamento em escala de cinza em vez de ClearType enquanto a transparência está ativada, então ele ficará mais suave."
 
-#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Text on Windows now uses the system font. You can switch back to {productName} Sans in settings."
-msgstr "O texto no Windows agora usa a fonte do sistema. Você pode voltar para {productName} Sans nas configurações."
+msgid "Text on Windows now uses the system font. You can switch back to YChat Sans in settings."
+msgstr "O texto no Windows agora usa a fonte do sistema. Você pode voltar para YChat Sans nas configurações."
 
 #. Settings search synonym. Used to match this term when the user types it in the settings search bar.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
@@ -40429,10 +40429,10 @@ msgstr "Usar figurinhas externas"
 msgid "Use filters or enter keywords to find messages"
 msgstr "Use filtros ou digite palavras-chave para encontrar mensagens"
 
-#. Toggle label and settings search entry for showing app text in the {productName} Sans font instead of the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Toggle label and settings search entry for showing app text in the YChat Sans font instead of the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
-msgid "Use {productName} Sans on Windows"
-msgstr "Usar {productName} Sans no Windows"
+msgid "Use YChat Sans on Windows"
+msgstr "Usar YChat Sans no Windows"
 
 #. Short label in the banner uploader. Keep it concise. Keep the tone plain and specific.
 #: src/features/user/utils/UserMessageDescriptors.ts

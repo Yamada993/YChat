@@ -33416,10 +33416,10 @@ msgstr "Vis knapp for å skjule innebygd innhold"
 msgid "Show system tray icon"
 msgstr "Vis ikon i systemstatusfeltet"
 
-#. Settings search entry description. One-line summary of what the setting controls. {productName} Sans is a font name and must not be translated.
+#. Settings search entry description. One-line summary of what the setting controls. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/search_index/AdvancedSettingsIndex.ts
-msgid "Show text in {productName} Sans, the previous default font, instead of the Windows system font"
-msgstr "Vis tekst i {productName} Sans, den forrige standardfonten, i stedet for Windows-systemfonten"
+msgid "Show text in YChat Sans, the previous default font, instead of the Windows system font"
+msgstr "Vis tekst i YChat Sans, den forrige standardfonten, i stedet for Windows-systemfonten"
 
 #. Desktop setting description under the colored tray icon toggle on Windows and Linux.
 #: src/features/user/components/modals/tabs/DesktopSettingsTab.tsx
@@ -35498,10 +35498,10 @@ msgstr "Bytt konto"
 msgid "Switch accounts"
 msgstr "Bytt konto"
 
-#. Nagbar button that opens the setting for switching the app font back to {productName} Sans. {productName} Sans is a font name and must not be translated.
+#. Nagbar button that opens the setting for switching the app font back to YChat Sans. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Switch back to {productName} Sans"
-msgstr "Bytt tilbake til {productName} Sans"
+msgid "Switch back to YChat Sans"
+msgstr "Bytt tilbake til YChat Sans"
 
 #. Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.
 #: src/features/input/state/input_keybind/shared.ts
@@ -36100,10 +36100,10 @@ msgstr "Tekstformatering"
 msgid "Text is rendered with grayscale antialiasing instead of ClearType while transparency is enabled, so it will look softer."
 msgstr "Tekst gjengis med kantutjevning i gråtoner i stedet for ClearType når gjennomsiktighet er aktivert, så den vil se mykere ut."
 
-#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Nagbar message shown once to existing Windows users after the default app font changed to the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/app/components/layout/app_layout/nagbars/WindowsFontNagbar.tsx
-msgid "Text on Windows now uses the system font. You can switch back to {productName} Sans in settings."
-msgstr "Tekst på Windows bruker nå systemfonten. Du kan bytte tilbake til {productName} Sans i innstillingene."
+msgid "Text on Windows now uses the system font. You can switch back to YChat Sans in settings."
+msgstr "Tekst på Windows bruker nå systemfonten. Du kan bytte tilbake til YChat Sans i innstillingene."
 
 #. Settings search synonym. Used to match this term when the user types it in the settings search bar.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
@@ -40429,10 +40429,10 @@ msgstr "Bruk eksterne klistremerker"
 msgid "Use filters or enter keywords to find messages"
 msgstr "Bruk filtre eller skriv inn søkeord for å finne meldinger"
 
-#. Toggle label and settings search entry for showing app text in the {productName} Sans font instead of the Windows system font. {productName} Sans is a font name and must not be translated.
+#. Toggle label and settings search entry for showing app text in the YChat Sans font instead of the Windows system font. YChat Sans is a font name and must not be translated.
 #: src/features/user/components/settings_utils/section_registry/SharedDescriptors.ts
-msgid "Use {productName} Sans on Windows"
-msgstr "Bruk {productName} Sans på Windows"
+msgid "Use YChat Sans on Windows"
+msgstr "Bruk YChat Sans på Windows"
 
 #. Short label in the banner uploader. Keep it concise. Keep the tone plain and specific.
 #: src/features/user/utils/UserMessageDescriptors.ts
