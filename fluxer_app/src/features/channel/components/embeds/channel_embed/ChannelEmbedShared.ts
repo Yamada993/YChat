@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type {Message} from '@app/features/messaging/models/MessagingMessage';
+import AttachmentUrlRefresher from '@app/features/messaging/state/AttachmentUrlRefresher';
 import {getEmbedMediaDimensions} from '@app/features/messaging/utils/MediaDimensionConfig';
 import {
 	buildAnimatedImageProxyURL,
@@ -16,12 +17,13 @@ import {MessageAttachmentFlags} from '@fluxer/constants/src/ChannelConstants';
 import type {EmbedMedia, MessageEmbed} from '@fluxer/schema/src/domains/message/EmbedSchemas';
 import type {MessageAttachment} from '@fluxer/schema/src/domains/message/MessageResponseSchemas';
 import type React from 'react';
+import {useMemo} from 'react';
 
 export const logger = new Logger('Embed');
 export const THUMBNAIL_SIZE = 80;
-const MAX_GALLERY_MEDIA = 10;
+const MAX_GALLERY_MEDIA = 20;
 const EMBED_PADDING_X = 12;
-const EMBED_LEFT_BORDER_WIDTH = 4;
+export const EMBED_LEFT_BORDER_WIDTH = 4;
 const EMBED_RIGHT_BORDER_WIDTH = 1;
 export const EMBED_MEDIA_CHROME_WIDTH = EMBED_PADDING_X * 2 + EMBED_LEFT_BORDER_WIDTH + EMBED_RIGHT_BORDER_WIDTH;
 export const EMBED_MEDIA_MAX_WIDTH = 432;
@@ -40,6 +42,8 @@ export interface LinkComponentProps {
 	url: string;
 	children: React.ReactNode;
 	className?: string;
+	messageId?: string;
+	channelId?: string;
 }
 
 export interface MediaDimensions {
@@ -241,6 +245,20 @@ export const buildGalleryAttachments = (
 		nsfw: media.nsfw,
 	}));
 };
+
+export function withFreshEmbedMediaUrls<T extends EmbedMedia | undefined>(media: T): T {
+	if (!media) return media;
+	const url = AttachmentUrlRefresher.fresh(media.url);
+	const proxyUrl = media.proxy_url == null ? media.proxy_url : AttachmentUrlRefresher.fresh(media.proxy_url);
+	if (url === media.url && proxyUrl === media.proxy_url) return media;
+	return {...media, url, proxy_url: proxyUrl};
+}
+
+export function useFreshGalleryImages(images: Array<Required<EmbedMedia>>): Array<Required<EmbedMedia>> {
+	const freshImages = images.map(withFreshEmbedMediaUrls);
+	const freshUrls = freshImages.map((image) => `${image.url}\n${image.proxy_url}`).join('\n');
+	return useMemo(() => freshImages, [freshUrls, images]);
+}
 
 interface EmbedListRenderMetadata {
 	normalizedUrls: Array<string | null>;

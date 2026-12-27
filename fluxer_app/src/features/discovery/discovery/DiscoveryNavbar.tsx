@@ -8,6 +8,10 @@ import {DiscoveryLanguageButton} from '@app/features/discovery/discovery/Discove
 import styles from '@app/features/discovery/discovery/DiscoveryNavbar.module.css';
 import {DiscoveryMotionKind, DiscoveryTransition} from '@app/features/discovery/discovery/DiscoveryTransition';
 import Discovery from '@app/features/discovery/state/Discovery';
+import {
+	ALL_CATEGORIES_DESCRIPTOR,
+	getDiscoveryCategoryLabel,
+} from '@app/features/discovery/utils/DiscoveryCategoryLabels';
 import {CLEAR_SEARCH_DESCRIPTOR, GO_BACK_DESCRIPTOR} from '@app/features/i18n/utils/CommonMessageDescriptors';
 import FocusRing from '@app/features/ui/focus_ring/FocusRing';
 import {ArrowLeftIcon} from '@app/features/ui/icons/DirectionalIcons';
@@ -19,10 +23,6 @@ import {clsx} from 'clsx';
 import {observer} from 'mobx-react-lite';
 import {type KeyboardEvent, type SubmitEvent, useCallback, useEffect, useRef, useState} from 'react';
 
-const ALL_DESCRIPTOR = msg({
-	message: 'All',
-	comment: 'Label for the all-categories tab in the Explore page.',
-});
 const DISCOVERY_CATEGORIES_DESCRIPTOR = msg({
 	message: 'Explore categories',
 	comment: 'Accessible label for the category tabs in the Explore page.',
@@ -36,7 +36,7 @@ const DISCOVERY_SEARCH_DESCRIPTOR = msg({
 	comment: 'Accessible label for the search form in the Explore navigation bar.',
 });
 const SEARCH_RESULTS_FOR_DESCRIPTOR = msg({
-	message: 'Search results for “{query}”',
+	message: 'Search results for "{query}"',
 	comment: 'Heading in the Explore navigation bar when a search is active. {query} is the text the user searched for.',
 });
 
@@ -89,11 +89,11 @@ export const DiscoveryNavbar = observer(function DiscoveryNavbar({
 	}, [submittedQuery]);
 	const searchActive = onBack !== null;
 	const categoryTabs: Array<DiscoveryCategoryTab> = [
-		{key: ALL_CATEGORY_TAB_KEY, categoryId: null, label: i18n._(ALL_DESCRIPTOR)},
+		{key: ALL_CATEGORY_TAB_KEY, categoryId: null, label: i18n._(ALL_CATEGORIES_DESCRIPTOR)},
 		...Discovery.categories.map((category) => ({
 			key: getDiscoveryCategoryTabKey(category.id),
 			categoryId: category.id,
-			label: category.name,
+			label: getDiscoveryCategoryLabel(i18n, category),
 		})),
 	];
 	const activeCategoryTabKey =
@@ -135,7 +135,7 @@ export const DiscoveryNavbar = observer(function DiscoveryNavbar({
 		if (!searchActive && activeCategoryTabKey) {
 			categoryTabRefs.current.get(activeCategoryTabKey)?.scrollIntoView({block: 'nearest', inline: 'nearest'});
 		}
-	}, [activeCategoryTabKey, searchActive]);
+	}, [activeCategoryTabKey, searchActive, i18n.locale]);
 	useSkeletonLayoutReport(
 		() => {
 			if (searchActive) {

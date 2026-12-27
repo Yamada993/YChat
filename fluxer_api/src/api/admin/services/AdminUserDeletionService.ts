@@ -11,6 +11,7 @@ import {revokeAllAuthSessions} from '@app/api/auth/AuthSessionRevocation';
 import {createReportID, type UserID} from '@app/api/BrandedTypes';
 import type {BillingRepository} from '@app/api/billing/repositories/BillingRepository';
 import {Config} from '@app/api/Config';
+import {enqueueOpenPollVoteRemoval} from '@app/api/channel/services/interaction/PollVoteRemoval';
 import type {EnforcementDecisionRow} from '@app/api/database/types/EnforcementTypes';
 import {cancelClosure} from '@app/api/enforcement/ClosureState';
 import type {EnforcementActor} from '@app/api/enforcement/EnforcementActor';
@@ -23,7 +24,7 @@ import {
 import type {EnforcementNoticeDelivery} from '@app/api/enforcement/EnforcementNoticeDelivery';
 import type {SkippedNetwork} from '@app/api/enforcement/NetworkBlocks';
 import {formatNoticeDate} from '@app/api/enforcement/NoticeDates';
-import {emitAdminAction} from '@app/api/infrastructure/activity/AccountChangeEvents';
+import {emitAdminAction} from '@app/api/infrastructure/events/DomainEvents';
 import type {KVAccountDeletionQueueService} from '@app/api/infrastructure/KVAccountDeletionQueueService';
 import {Logger} from '@app/api/Logger';
 import type {User} from '@app/api/models/User';
@@ -31,7 +32,7 @@ import type {OAuth2TokenRepository} from '@app/api/oauth/repositories/OAuth2Toke
 import {type IARSubmission, ReportStatus} from '@app/api/report/ReportModels';
 import type {ReportService} from '@app/api/report/ReportService';
 import {getReportSearchService} from '@app/api/SearchFactory';
-import type {StoreEntitlementService} from '@app/api/store_billing/StoreEntitlementService';
+import {distributionRefundMetadata} from '@app/api/stripe/DistributionStripeMetadata';
 import {isEnforcementDeletionReason} from '@app/api/user/ProfileVisibility';
 import {
 	type PartialUserChangePropagationDeps,
@@ -70,7 +71,6 @@ interface AdminUserDeletionServiceDeps {
 	stripe: Stripe | null;
 	billingRepository: BillingRepository;
 	oauth2Tokens: Pick<OAuth2TokenRepository, 'deleteAllAccessTokensForUser' | 'deleteAllRefreshTokensForUser'>;
-	storeEntitlementService: StoreEntitlementService;
 	reporterResolutionNotifier: ReporterResolutionNotifier;
 	enforcement: EnforcementDecisionService;
 	delivery: EnforcementNoticeDelivery;
@@ -225,8 +225,7 @@ export class AdminUserDeletionService {
 				decisionId: null,
 			});
 		}
-		await this.cancelSubscription(user, actor.adminUserId);
-		await this.deps.storeEntitlementService.revokeForBannedUser(userId);
+		await this.cancelSubscription(user, actor.adminUserId, basis.type === 'enforcement');
 		const notificationSent =
 			basis.type === 'enforcement' || immediate
 				? null
@@ -251,14 +250,14 @@ export class AdminUserDeletionService {
 			]),
 		});
 		const decision = recorded?.decision ?? null;
-		const knownIps = decision ? await this.banIdentifiers(user, decision, actor) : new Set<string>();
+		if (decision) await this.banIdentifiers(user, decision, actor);
 		if (decision && reportResolvingDeletionReasons.has(decision.reason_code)) {
 			await this.resolvePendingReportsAgainstUser({user, adminUserId: actor.adminUserId});
 		}
-		await emitAdminAction(actor.adminUserId, userId, 'schedule_deletion', {
-			reasonCode: closed.deletionReasonCode,
-			ips: knownIps,
-		});
+		if (decision?.reason_code === DeletionReasons.SPAM) {
+			await enqueueOpenPollVoteRemoval(this.deps.apiContext.services.worker, userId, null);
+		}
+		emitAdminAction(actor.adminUserId, userId, 'schedule_deletion', {reasonCode: closed.deletionReasonCode});
 		await propagateUserUpdate(this.deps.userUpdateDeps, user, closed);
 		if (immediate) {
 			await this.deps.apiContext.services.worker.addJob('userProcessPendingDeletion', {
@@ -303,7 +302,7 @@ export class AdminUserDeletionService {
 				['notice', enforcementClosure ? 'enforcement_ended' : 'account_deletion_cancelled'],
 			]),
 		});
-		await emitAdminAction(actor.adminUserId, userId, 'cancel_deletion');
+		emitAdminAction(actor.adminUserId, userId, 'cancel_deletion');
 		return {user: await mapUserToAdminResponse(cancelled, cache, actor.acls)};
 	}
 
@@ -387,17 +386,20 @@ export class AdminUserDeletionService {
 		return collectKnownUserIps(this.deps.apiContext.services.users, user);
 	}
 
-	private async cancelSubscription(user: User, adminUserId: UserID): Promise<void> {
+	private async cancelSubscription(user: User, adminUserId: UserID, refundLatestPayment: boolean): Promise<void> {
 		const {stripe, billingRepository} = this.deps;
 		const userId = user.id;
 		if (!user.stripeSubscriptionId || !stripe) return;
 		try {
 			const sub = await billingRepository.subscriptions.findById(user.stripeSubscriptionId);
 			const latestInvoiceId = sub?.latest_invoice_id ?? null;
-			let chargeIdForRefund: string | null = null;
-			if (latestInvoiceId) {
+			let refundTarget: {charge: string} | {payment_intent: string} | null = null;
+			if (latestInvoiceId && refundLatestPayment) {
 				const payment = await billingRepository.payments.findPrimaryForInvoice(latestInvoiceId);
-				chargeIdForRefund = payment?.charge_id ?? null;
+				if (payment?.status === 'paid' && payment.charge_id) refundTarget = {charge: payment.charge_id};
+				else if (payment?.status === 'paid' && payment.payment_intent_id) {
+					refundTarget = {payment_intent: payment.payment_intent_id};
+				}
 			}
 			const canceled = await stripe.subscriptions.cancel(user.stripeSubscriptionId, {
 				invoice_now: false,
@@ -418,14 +420,15 @@ export class AdminUserDeletionService {
 				{userId: userId.toString(), subscriptionId: user.stripeSubscriptionId},
 				'Stripe subscription cancelled on ban',
 			);
-			if (chargeIdForRefund) {
+			if (refundTarget) {
 				const refund = await stripe.refunds.create({
-					charge: chargeIdForRefund,
+					...refundTarget,
 					reason: 'fraudulent',
 					metadata: {
 						admin_user_id: String(adminUserId),
 						target_user_id: String(userId),
 						reason: 'pending_deletion',
+						...(await distributionRefundMetadata(stripe, refundTarget)),
 					},
 				});
 				try {
@@ -440,7 +443,7 @@ export class AdminUserDeletionService {
 						'Mirror upsert failed after deletion-time refund; reconciler will heal',
 					);
 				}
-				Logger.info({userId: userId.toString(), chargeId: chargeIdForRefund}, 'Stripe refund issued on ban');
+				Logger.info({userId: userId.toString(), ...refundTarget}, 'Stripe refund issued on ban');
 			}
 		} catch (err) {
 			Logger.error(

@@ -10,13 +10,37 @@ import {
 	upsertOne,
 } from '@app/api/database/CassandraQueryExecution';
 import {defineTable} from '@app/api/database/CassandraTableDsl';
+import {Db} from '@app/api/database/CassandraTypes';
 import {
 	VOICE_REGION_COLUMNS,
 	VOICE_SERVER_COLUMNS,
 	type VoiceRegionRow,
 	type VoiceServerRow,
 } from '@app/api/database/types/VoiceTypes';
-import type {VoiceRegionRecord, VoiceRegionWithServers, VoiceServerRecord} from '@app/api/voice/VoiceModel';
+import type {
+	VoiceRegionRecord,
+	VoiceRegionWithServers,
+	VoiceServerBackend,
+	VoiceServerRecord,
+} from '@app/api/voice/VoiceModel';
+
+export type VoiceServerNodeFields = Partial<
+	Pick<
+		VoiceServerRecord,
+		| 'endpoint'
+		| 'draining'
+		| 'latitude'
+		| 'longitude'
+		| 'softConnectionLimit'
+		| 'publicIpv4'
+		| 'publicIpv6'
+		| 'mediaOrigin'
+	>
+>;
+
+function readBackend(value: string | null): VoiceServerBackend {
+	return value === null || value === 'livekit' ? 'livekit' : 'fluxer_voice';
+}
 
 function toIterable<T>(value: unknown): Array<T> {
 	if (value === null || value === undefined) return [];
@@ -87,6 +111,7 @@ export class VoiceRepository {
 			latitude: region.latitude,
 			longitude: region.longitude,
 			is_default: region.isDefault,
+			hidden: region.hidden,
 			vip_only: region.restrictions.vipOnly,
 			required_guild_features: new Set(region.restrictions.requiredGuildFeatures),
 			allowed_guild_ids: new Set(Array.from(region.restrictions.allowedGuildIds).map((id) => BigInt(id))),
@@ -159,6 +184,32 @@ export class VoiceRepository {
 		await upsertOne(VoiceServers.upsertAll(this.toServerRow(server)));
 	}
 
+	async patchServerNodeFields(
+		regionId: string,
+		serverId: string,
+		fields: VoiceServerNodeFields,
+		updatedAt: Date,
+	): Promise<void> {
+		await fetchOne(
+			VoiceServers.patchByPk(
+				{region_id: regionId, server_id: serverId},
+				{
+					...(fields.endpoint !== undefined && {endpoint: Db.set(fields.endpoint)}),
+					...(fields.draining !== undefined && {draining: Db.set(fields.draining)}),
+					...(fields.latitude !== undefined && {latitude: Db.set(fields.latitude)}),
+					...(fields.longitude !== undefined && {longitude: Db.set(fields.longitude)}),
+					...(fields.softConnectionLimit !== undefined && {
+						soft_connection_limit: Db.set(fields.softConnectionLimit),
+					}),
+					...(fields.publicIpv4 !== undefined && {public_ipv4: Db.set(fields.publicIpv4)}),
+					...(fields.publicIpv6 !== undefined && {public_ipv6: Db.set(fields.publicIpv6)}),
+					...(fields.mediaOrigin !== undefined && {media_origin: Db.set(fields.mediaOrigin)}),
+					updated_at: Db.set(updatedAt),
+				},
+			),
+		);
+	}
+
 	private toServerRow(server: VoiceServerRecord): VoiceServerRow {
 		return {
 			region_id: server.regionId,
@@ -168,7 +219,8 @@ export class VoiceRepository {
 			api_secret: server.apiSecret,
 			latitude: server.latitude ?? null,
 			longitude: server.longitude ?? null,
-			is_active: server.isActive,
+			is_active: server.backend === 'fluxer_voice' ? false : server.isActive,
+			fluxer_voice_active: server.backend === 'fluxer_voice' ? server.isActive : null,
 			soft_connection_limit: server.softConnectionLimit ?? null,
 			notes: server.notes,
 			vip_only: server.restrictions.vipOnly,
@@ -181,6 +233,8 @@ export class VoiceRepository {
 			pinned_soft_limit: server.pinnedSoftLimit,
 			public_ipv4: server.publicIpv4,
 			public_ipv6: server.publicIpv6,
+			backend: server.backend,
+			media_origin: server.mediaOrigin,
 			created_at: server.createdAt ?? new Date(),
 			updated_at: server.updatedAt ?? new Date(),
 		};
@@ -198,6 +252,7 @@ export class VoiceRepository {
 			latitude: row.latitude,
 			longitude: row.longitude,
 			isDefault: row.is_default ?? false,
+			hidden: row.hidden ?? false,
 			restrictions: {
 				vipOnly: row.vip_only ?? false,
 				requiredGuildFeatures: new Set(toIterable<string>(row.required_guild_features)),
@@ -210,6 +265,7 @@ export class VoiceRepository {
 	}
 
 	private mapServerRow(row: VoiceServerRow): VoiceServerRecord {
+		const backend = readBackend(row.backend ?? null);
 		return {
 			regionId: row.region_id,
 			serverId: row.server_id,
@@ -218,7 +274,7 @@ export class VoiceRepository {
 			apiSecret: row.api_secret,
 			latitude: row.latitude ?? null,
 			longitude: row.longitude ?? null,
-			isActive: row.is_active ?? true,
+			isActive: backend === 'fluxer_voice' ? (row.fluxer_voice_active ?? true) : (row.is_active ?? true),
 			softConnectionLimit: row.soft_connection_limit ?? null,
 			notes: row.notes ?? null,
 			restrictions: {
@@ -233,6 +289,8 @@ export class VoiceRepository {
 			pinnedSoftLimit: row.pinned_soft_limit ?? false,
 			publicIpv4: row.public_ipv4 ?? null,
 			publicIpv6: row.public_ipv6 ?? null,
+			backend,
+			mediaOrigin: row.media_origin ?? null,
 			createdAt: row.created_at,
 			updatedAt: row.updated_at,
 		};

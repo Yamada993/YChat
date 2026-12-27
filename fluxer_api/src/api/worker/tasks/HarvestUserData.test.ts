@@ -11,13 +11,10 @@ import {
 import {Config} from '@app/api/Config';
 import {upsertOne} from '@app/api/database/CassandraQueryExecution';
 import type {MessageRow} from '@app/api/database/types/MessageTypes';
-import type {StorePurchaseRow} from '@app/api/database/types/StoreBillingTypes';
 import type {ThreadMemberRow} from '@app/api/database/types/ThreadTypes';
 import {EMPTY_USER_ROW} from '@app/api/database/types/UserTypes';
 import {clearChannelThreadsTaintCacheForTesting, insertGuildThreadMarker} from '@app/api/experiment/ChannelThreadsGate';
 import {getSnowflakeService} from '@app/api/middleware/ServiceRegistry';
-import {getStoreBillingRepository} from '@app/api/middleware/ServiceSingletons';
-import {buildStorePurchaseRow} from '@app/api/store_billing/tests/StoreBillingTestUtils';
 import {
 	GuildMembersByUserId,
 	Messages,
@@ -31,6 +28,7 @@ import {HarvestedMessagesSchema, harvestUserArchive} from '@app/api/test/UserArc
 import {clearWorkerDependencies, setWorkerDependencies} from '@app/api/worker/WorkerContext';
 import {initializeWorkerDependencies, type WorkerDependencies} from '@app/api/worker/WorkerDependencies';
 import {AccountIdentityModes} from '@fluxer/constants/src/AccountIdentityConstants';
+import {AttestedAgeFloors} from '@fluxer/constants/src/AgeRangeConstants';
 import {makeBucket} from '@fluxer/snowflake/src/SnowflakeBuckets';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 import {z} from 'zod';
@@ -87,6 +85,7 @@ function messageRow(channelId: ChannelID, id: bigint): MessageRow {
 		mention_channels: null,
 		attachments: null,
 		embeds: null,
+		poll: null,
 		sticker_items: null,
 		message_reference: null,
 		message_snapshots: null,
@@ -154,6 +153,7 @@ describe('harvested messages', () => {
 			'account/security.json',
 			'integrations/oauth.json',
 			'payments/payment_history.json',
+			'saved_messages.json',
 			'user.json',
 		]);
 	});
@@ -211,14 +211,12 @@ describe('harvested thread memberships', () => {
 });
 
 interface SeedData {
-	storePurchases?: Array<StorePurchaseRow>;
 	recoveryKitCreatedAt?: Date;
 }
 
 const UserDataSchema = z.looseObject({});
 
 async function exportUserData(data: SeedData = {}) {
-	for (const purchase of data.storePurchases ?? []) await getStoreBillingRepository().insertPurchase(purchase);
 	if (data.recoveryKitCreatedAt) {
 		Config.instance.selfHosted = true;
 		await deps.instanceConfigRepository.setAccountIdentityMode(AccountIdentityModes.USERNAME, 'setup');
@@ -235,37 +233,21 @@ async function exportUserData(data: SeedData = {}) {
 }
 
 describe('harvested user data', () => {
-	it('exports the store purchases in their public shape', async () => {
-		const purchase = buildStorePurchaseRow({
-			user_id: AUTHOR,
-			id: 1234n,
-			created_at: new Date('2026-11-01T00:00:00Z'),
-			expires_at: new Date('2026-12-01T00:00:00Z'),
-		});
-		const data = await exportUserData({storePurchases: [purchase]});
-		expect(data.store_purchases).toEqual([
-			{
-				id: '1234',
-				provider: 'app_store',
-				kind: 'subscription',
-				slot: 'monthly',
-				product_id: 'com.fluxer.plutonium.monthly',
-				environment: 'production',
-				state: 'active',
-				entitled: true,
-				expires_at: '2026-12-01T00:00:00.000Z',
-				entitled_until: '2026-12-01T00:00:00.000Z',
-				will_renew: true,
-				gift_code: null,
-				created_at: '2026-11-01T00:00:00.000Z',
-			},
-		]);
-	});
-
 	it('exports when the recovery kit was created and nothing else about it', async () => {
 		const createdAt = new Date('2026-10-01T12:00:00.000Z');
 		const data = await exportUserData({recoveryKitCreatedAt: createdAt});
 		expect(data.recovery_kit).toEqual({created_at: '2026-10-01T12:00:00.000Z'});
+	});
+
+	it('exports the stored age range', async () => {
+		const user = await deps.userRepository.findUniqueAssert(AUTHOR);
+		await deps.userRepository.patchUpsert(
+			AUTHOR,
+			{attested_age_floor: AttestedAgeFloors.ADULT, age_attested_at: new Date('2026-11-01T08:00:00.000Z')},
+			user.toRow(),
+		);
+		const data = await exportUserData({});
+		expect(data.user).toMatchObject({age_range: 'adult', age_range_received_at: '2026-11-01T08:00:00.000Z'});
 	});
 
 	it('leaves the recovery kit out when the account has none', async () => {
@@ -339,13 +321,14 @@ describe('harvested user settings', () => {
 			],
 			afk_timeout: 300,
 			time_format: 1,
+			regional_format: 'de-DE',
+			timestamp_format: 1,
 			trusted_domains: new Set(['example.com']),
 			default_hide_muted_channels: false,
 			sensitive_content_friend_dm_filter: 0,
 			sensitive_content_non_friend_dm_filter: 0,
 			sensitive_content_guild_filter: 0,
-			suppress_unprivileged_self_mentions: true,
-			suppress_unprivileged_self_mentions_bypass_user_ids: new Set([createUserID(6000000000000000000n)]),
+			allow_mature_content_on_ios: true,
 			staff_dm_access_user_ids: new Set([createUserID(7000000000000000000n)]),
 			synced_preferences: null,
 			profile_privacy: 2,
@@ -373,6 +356,7 @@ describe('harvested user settings', () => {
 			inline_embed_media: false,
 			explicit_content_filter: 2,
 			friend_source_flags: 3,
+			allow_mature_content_on_ios: true,
 			default_guilds_restricted: true,
 			bot_default_guilds_restricted: false,
 			restricted_guilds: ['2000000000000000000'],
@@ -381,10 +365,10 @@ describe('harvested user settings', () => {
 			guild_folders: [{id: 4, name: 'Notes', color: 42, flags: 1, icon: 'folder', guild_ids: ['3000000000000000000']}],
 			afk_timeout: 300,
 			time_format: 1,
-			suppress_unprivileged_self_mentions: true,
-			suppress_unprivileged_self_mentions_bypass_user_ids: ['6000000000000000000'],
+			regional_format: 'de-DE',
+			timestamp_format: 1,
 			staff_dm_access_user_ids: ['7000000000000000000'],
-			synced_preferences: {},
+			synced_preferences: {nagbars: {guildMembershipCta: true}},
 			profile_privacy: 2,
 			privacy_setup_version: 3,
 			privacy_setup_completed_at: '2026-10-01T12:00:00.000Z',

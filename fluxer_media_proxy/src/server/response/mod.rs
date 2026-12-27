@@ -4,6 +4,7 @@ pub(in crate::server) mod error;
 
 use crate::{
     byte_budget::BudgetedBytes,
+    constants::AssetExtension,
     disposition, http_headers, range,
     server::format_policy::{extension_from_mime, image_extension_from_filename},
 };
@@ -35,6 +36,31 @@ pub(in crate::server) fn media_response(response: MediaResponse<'_>) -> Response
         range_header,
         disposition,
     } = response;
+    media_bytes_response(MediaBytesResponse {
+        method,
+        data: retained_response_bytes(data),
+        content_type,
+        range_header,
+        disposition,
+    })
+}
+
+pub(in crate::server) struct MediaBytesResponse<'a> {
+    pub(in crate::server) method: Method,
+    pub(in crate::server) data: Bytes,
+    pub(in crate::server) content_type: &'a str,
+    pub(in crate::server) range_header: Option<&'a str>,
+    pub(in crate::server) disposition: Option<HeaderValue>,
+}
+
+pub(in crate::server) fn media_bytes_response(response: MediaBytesResponse<'_>) -> Response {
+    let MediaBytesResponse {
+        method,
+        data,
+        content_type,
+        range_header,
+        disposition,
+    } = response;
     let total_len = data.len();
     let byte_range = match range::parse_range(range_header, total_len) {
         range::RangeSelection::Full => None,
@@ -46,11 +72,10 @@ pub(in crate::server) fn media_response(response: MediaResponse<'_>) -> Response
             return response;
         }
     };
-    let retained = retained_response_bytes(data);
     let (status, body_bytes) = if let Some(r) = byte_range {
-        (StatusCode::PARTIAL_CONTENT, retained.slice(r.start..=r.end))
+        (StatusCode::PARTIAL_CONTENT, data.slice(r.start..=r.end))
     } else {
-        (StatusCode::OK, retained)
+        (StatusCode::OK, data)
     };
     let body_len = body_bytes.len();
     let body = if method == Method::HEAD {
@@ -147,7 +172,10 @@ fn download_filename_for_content_type<'a>(
     content_type: &str,
     requested_download: bool,
 ) -> Cow<'a, str> {
-    if !requested_download || filename.is_empty() {
+    if filename.is_empty()
+        || (!requested_download
+            && image_extension_from_filename(filename) != Some(AssetExtension::Svg))
+    {
         return Cow::Borrowed(filename);
     }
     let Some(expected_ext) = extension_from_mime(content_type) else {

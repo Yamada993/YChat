@@ -17,7 +17,7 @@ const CONFIG: EmailConfig = {
 	productName: 'Fluxer',
 	marketingBaseUrl: 'https://example.com',
 	staticCdnBaseUrl: 'https://static.example.com',
-	legalAddress: 'Fluxer Platform AB, c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
+	legalAddress: 'Example Hosting Ltd, 1 Example Street, London, United Kingdom',
 	brandLogo: true,
 };
 
@@ -26,7 +26,7 @@ function createCapturingServiceFor(config: EmailConfig): {service: EmailService;
 	const provider: IEmailProvider = {
 		sendEmail: async (message) => {
 			sent.push(message);
-			return true;
+			return {ok: true, replyCode: '250', relay: 'primary'};
 		},
 	};
 	return {service: new EmailService(config, provider), sent};
@@ -43,8 +43,8 @@ describe('EmailService', () => {
 		});
 		await service.send('password_reset', 'user@example.com', {resetToken: 'tok.abc'}, 'en-US');
 		const html = sent[0].html ?? '';
-		expect(html).toContain('href="http://chat.example.org/reset#token=tok.abc"');
-		expect(html).toContain('src="http://static.chat.example.org:8080/email/brand/v1/logo-color.png"');
+		expect(html).toContain('href="http://chat.example.org/reset/#token=tok.abc"');
+		expect(html).toContain('src="http://static.chat.example.org:8080/email/brand/v1/logo-white.png"');
 		expect(html).not.toContain('%%');
 	});
 });

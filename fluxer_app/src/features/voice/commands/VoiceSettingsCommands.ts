@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import MediaEngine from '@app/features/voice/engine/MediaEngineFacade';
+import VoiceRuntime from '@app/features/voice/engine/VoiceRuntime';
+import SoundboardPrefs from '@app/features/voice/state/SoundboardPrefs';
 import type {VoiceSettingsUpdate} from '@app/features/voice/state/VoiceSettings';
 import VoiceSettings from '@app/features/voice/state/VoiceSettings';
 import {getActiveInputDeviceLabel, type VoiceProcessingMode} from '@app/features/voice/utils/VoiceProcessingProfile';
+import type {FluxerVoiceInputChannels} from '@fluxer/voice_client/policy';
 
 type VoiceSettingsPatch = VoiceSettingsUpdate;
 
@@ -24,15 +26,15 @@ const SCREEN_SHARE_CODEC_NEGOTIATION_REFRESH_KEYS: Array<keyof VoiceSettingsPatc
 	'screenShareEncoderMode',
 ];
 function refreshCameraBackground(): void {
-	MediaEngine.refreshCameraBackgroundFromSettings();
+	VoiceRuntime.engine?.refreshCameraBackgroundFromSettings();
 }
 
 function refreshCameraCapture(): void {
-	MediaEngine.refreshCameraCaptureFromSettings();
+	VoiceRuntime.engine?.refreshCameraCaptureFromSettings();
 }
 
 function refreshScreenShareCodecNegotiation(): void {
-	MediaEngine.refreshScreenShareCodecNegotiationFromSettings();
+	VoiceRuntime.engine?.refreshScreenShareCodecNegotiationFromSettings();
 }
 
 function shouldRefreshCameraBackground(settings: VoiceSettingsPatch): boolean {
@@ -62,11 +64,11 @@ function applyUpdatedVoiceSettings(settings: VoiceSettingsPatch, options: VoiceS
 	const cameraCaptureBefore = readCameraCaptureRefreshValues();
 	VoiceSettings.updateSettings(settings);
 	if (settings.muteStreamAudio !== undefined) {
-		MediaEngine.setScreenShareAudioMuted(settings.muteStreamAudio);
+		VoiceRuntime.engine?.setScreenShareAudioMuted(settings.muteStreamAudio);
 	}
 	if (settings.outputVolume !== undefined) {
-		if (MediaEngine.room) {
-			MediaEngine.applyAllLocalAudioPreferences();
+		if (VoiceRuntime.room) {
+			VoiceRuntime.engine?.applyAllLocalAudioPreferences();
 		}
 	}
 	if (options.refreshCameraBackground !== false && shouldRefreshCameraBackground(settings)) {
@@ -89,6 +91,36 @@ export function setActiveInputVoiceProcessingMode(mode: VoiceProcessingMode): vo
 	}
 }
 
+export function setActiveInputWindowsAudioEffects(enabled: boolean): void {
+	const label = getActiveInputDeviceLabel(VoiceSettings);
+	if (label) {
+		VoiceSettings.setWindowsAudioEffectsForDeviceLabel(label, enabled);
+	}
+}
+
+export function setActiveInputChannels(channels: FluxerVoiceInputChannels): void {
+	const label = getActiveInputDeviceLabel(VoiceSettings);
+	if (label) {
+		VoiceSettings.setInputChannelsForDeviceLabel(label, channels);
+	}
+}
+
 export function update(settings: VoiceSettingsPatch, options?: VoiceSettingsUpdateOptions): void {
 	applyUpdatedVoiceSettings(settings, options);
+}
+
+export function resetToDefaults(): void {
+	const cameraCaptureBefore = readCameraCaptureRefreshValues();
+	VoiceSettings.resetToDefaults();
+	SoundboardPrefs.resetListenerDefaults();
+	VoiceRuntime.engine?.setScreenShareAudioMuted(VoiceSettings.muteStreamAudio);
+	if (VoiceRuntime.room) {
+		VoiceRuntime.engine?.applyAllLocalAudioPreferences();
+	}
+	refreshCameraBackground();
+	const cameraCaptureAfter = readCameraCaptureRefreshValues();
+	if (CAMERA_CAPTURE_REFRESH_KEYS.some((key) => cameraCaptureBefore[key] !== cameraCaptureAfter[key])) {
+		refreshCameraCapture();
+	}
+	refreshScreenShareCodecNegotiation();
 }

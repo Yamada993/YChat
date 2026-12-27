@@ -5,6 +5,7 @@ import {Message} from '@app/features/channel/components/ChannelMessage';
 import {Channel} from '@app/features/channel/models/Channel';
 import Channels from '@app/features/channel/state/Channels';
 import {Message as MessageModel} from '@app/features/messaging/models/MessagingMessage';
+import {remFromPx} from '@app/features/theme/layout/RemFromPx';
 import {Scroller} from '@app/features/ui/components/Scroller';
 import appearanceStyles from '@app/features/user/components/modals/tabs/AppearanceTab.module.css';
 import {SubsectionTitle} from '@app/features/user/components/modals/tabs/component_gallery_tab/ComponentGalleryTabSubsectionTitle';
@@ -185,9 +186,9 @@ export const MarkdownTab: React.FC = observer(() => {
 			{
 				title: i18n._(LINKS_DESCRIPTOR),
 				items: [
-					{label: '[text](url)', content: '[Masked link](https://fluxer.app)'},
-					{label: '<url>', content: '<https://fluxer.app>'},
-					{label: 'url', content: 'https://fluxer.app'},
+					{label: '[text](url)', content: '[Masked link](https://fluxer.com)'},
+					{label: '<url>', content: '<https://fluxer.com>'},
+					{label: 'url', content: 'https://fluxer.com'},
 					{label: '<email>', content: '<support@fluxer.com>'},
 				],
 			},
@@ -325,8 +326,8 @@ export const MarkdownTab: React.FC = observer(() => {
 												className={clsx(appearanceStyles.previewContainer, appearanceStyles.previewContainerCozy)}
 												style={{
 													height: 'auto',
-													minHeight: '60px',
-													maxHeight: '300px',
+													minHeight: remFromPx(60),
+													maxHeight: remFromPx(300),
 												}}
 												data-flx="user.component-gallery-tab.markdown-tab.div--2"
 											>
@@ -335,10 +336,10 @@ export const MarkdownTab: React.FC = observer(() => {
 													className={appearanceStyles.previewMessagesContainer}
 													style={{
 														height: 'auto',
-														minHeight: '60px',
-														maxHeight: '280px',
+														minHeight: remFromPx(60),
+														maxHeight: remFromPx(280),
 														pointerEvents: 'auto',
-														paddingBottom: '16px',
+														paddingBottom: remFromPx(16),
 													}}
 													data-flx="user.component-gallery-tab.markdown-tab.scroller"
 												>

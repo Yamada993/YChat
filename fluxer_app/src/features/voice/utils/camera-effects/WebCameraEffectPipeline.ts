@@ -422,7 +422,10 @@ export class WebCameraEffectPipeline implements WebCameraPipeline {
 		}
 		let worker: Worker;
 		try {
-			worker = new Worker(new URL('./WebCameraEffectWorker.ts', import.meta.url), {type: 'module'});
+			worker = new Worker(
+				new URL(/* webpackChunkName: "camera-effect.worker" */ './WebCameraEffectWorker.ts', import.meta.url),
+				{type: 'module'},
+			);
 		} catch (error) {
 			throwAfterTrackCleanup(
 				error,
@@ -481,7 +484,7 @@ export class WebCameraEffectPipeline implements WebCameraPipeline {
 				errorType: initialization.fallbackErrorType,
 			});
 		} else {
-			logger.info('voice.camera_effect_worker.initialized', {backend: initialization.backend});
+			logger.debug('voice.camera_effect_worker.initialized', {backend: initialization.backend});
 		}
 		return pipeline;
 	}

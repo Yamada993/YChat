@@ -4,6 +4,7 @@ import type {ApiContext} from '@app/api/ApiContext';
 import type {AdminService} from '@app/api/admin/AdminService';
 import type {AdminApiKeyService} from '@app/api/admin/services/AdminApiKeyService';
 import type {AdminArchiveService} from '@app/api/admin/services/AdminArchiveService';
+import type {AttachmentMediaTokenPayload} from '@app/api/attachment/AttachmentMediaToken';
 import type {AuthRequestService} from '@app/api/auth/AuthRequestService';
 import type {DesktopHandoffService} from '@app/api/auth/services/DesktopHandoffService';
 import type {SsoService} from '@app/api/auth/services/SsoService';
@@ -17,7 +18,7 @@ import type {StreamService} from '@app/api/channel/services/StreamService';
 import type {ThreadService} from '@app/api/channel/services/thread/ThreadService';
 import type {ConnectionRequestService} from '@app/api/connection/ConnectionRequestService';
 import type {ConnectionService} from '@app/api/connection/ConnectionService';
-import type {DonationService} from '@app/api/donation/DonationService';
+import type {OAuthConnectionService} from '@app/api/connection/OAuthConnectionService';
 import type {NetworkBlock} from '@app/api/enforcement/NetworkBlockError';
 import type {FavoriteMemeRequestService} from '@app/api/favorite_meme/FavoriteMemeRequestService';
 import type {FavoriteMemeService} from '@app/api/favorite_meme/FavoriteMemeService';
@@ -49,19 +50,17 @@ import type {OAuth2ApplicationsRequestService} from '@app/api/oauth/OAuth2Applic
 import type {OAuth2RequestService} from '@app/api/oauth/OAuth2RequestService';
 import type {OAuth2Service} from '@app/api/oauth/OAuth2Service';
 import type {OAuth2TokenRepository} from '@app/api/oauth/repositories/OAuth2TokenRepository';
-import type {OperatorPassCheckoutService} from '@app/api/operator_pass/OperatorPassCheckoutService';
-import type {OperatorPassEntitlementService} from '@app/api/operator_pass/OperatorPassEntitlementService';
-import type {OperatorPassWaitlistService} from '@app/api/operator_pass/OperatorPassWaitlistService';
 import type {ReadStateRequestService} from '@app/api/read_state/ReadStateRequestService';
 import type {ReadStateService} from '@app/api/read_state/ReadStateService';
 import type {ReportRequestService} from '@app/api/report/ReportRequestService';
 import type {RpcService} from '@app/api/rpc/RpcService';
 import type {SearchService} from '@app/api/search/SearchService';
-import type {StoreEntitlementService} from '@app/api/store_billing/StoreEntitlementService';
+import type {StageService} from '@app/api/stage/StageService';
 import type {StripeService} from '@app/api/stripe/StripeService';
 import type {ThemeService} from '@app/api/theme/ThemeService';
 import type {EntranceSoundPlayService} from '@app/api/user/entrance_sound/EntranceSoundPlayService';
 import type {EntranceSoundService} from '@app/api/user/entrance_sound/EntranceSoundService';
+import type {LegacySoundService} from '@app/api/user/legacy_sound/LegacySoundService';
 import type {UserRepository} from '@app/api/user/repositories/UserRepository';
 import type {EmailChangeService} from '@app/api/user/services/EmailChangeService';
 import type {MfaBackupCodesChallengeService} from '@app/api/user/services/MfaBackupCodesChallengeService';
@@ -75,6 +74,7 @@ import type {UserContentRequestService} from '@app/api/user/services/UserContent
 import type {UserRelationshipRequestService} from '@app/api/user/services/UserRelationshipRequestService';
 import type {UserService} from '@app/api/user/services/UserService';
 import type {ClientIpResolution} from '@app/api/utils/RequestClientIp';
+import type {SoundboardSendService} from '@app/api/voice/soundboard/SoundboardSendService';
 import type {ChannelFollowService} from '@app/api/webhook/ChannelFollowService';
 import type {WebhookRequestService} from '@app/api/webhook/WebhookRequestService';
 import type {WebhookService} from '@app/api/webhook/WebhookService';
@@ -85,7 +85,7 @@ import type {IRateLimitService} from '@pkgs/rate_limit/src/IRateLimitService';
 import type {IWorkerService} from '@pkgs/worker/src/contracts/IWorkerService';
 import type {Hono} from 'hono';
 
-export type AuthTokenType = 'session' | 'bearer' | 'bot' | 'admin_api_key' | 'operator';
+export type AuthTokenType = 'session' | 'bearer' | 'bot' | 'admin_api_key' | 'operator' | 'attachment_media';
 
 export interface HonoEnv {
 	Variables: {
@@ -94,6 +94,7 @@ export interface HonoEnv {
 		requestId?: string;
 		clientIpResolution?: ClientIpResolution;
 		blockedNetworkSignIn?: NetworkBlock;
+		pendingNetworkBlock?: NetworkBlock;
 		adminService: AdminService;
 		adminArchiveService: AdminArchiveService;
 		adminApiKeyService: AdminApiKeyService;
@@ -102,6 +103,7 @@ export interface HonoEnv {
 		adminUserId: UserID;
 		adminUserAcls: Set<string>;
 		authTokenType?: AuthTokenType;
+		attachmentMediaToken?: AttachmentMediaTokenPayload;
 		clientFeatures: ReadonlySet<string>;
 		authToken?: string;
 		oauthBearerAllowed?: boolean;
@@ -120,11 +122,8 @@ export interface HonoEnv {
 		channelRepository: ChannelRepository;
 		connectionService: ConnectionService;
 		connectionRequestService: ConnectionRequestService;
+		oauthConnectionService: OAuthConnectionService;
 		blueskyOAuthService: IBlueskyOAuthService | null;
-		donationService: DonationService;
-		operatorPassCheckoutService: OperatorPassCheckoutService;
-		operatorPassEntitlementService: OperatorPassEntitlementService;
-		operatorPassWaitlistService: OperatorPassWaitlistService;
 		streamService: StreamService;
 		emailService: IEmailService;
 		emailChangeService: EmailChangeService;
@@ -133,6 +132,8 @@ export interface HonoEnv {
 		entityAssetService: EntityAssetService;
 		entranceSoundService: EntranceSoundService;
 		entranceSoundPlayService: EntranceSoundPlayService;
+		soundboardSendService: SoundboardSendService;
+		legacySoundService: LegacySoundService;
 		favoriteMemeService: FavoriteMemeService;
 		favoriteMemeRequestService: FavoriteMemeRequestService;
 		gatewayService: IGatewayService;
@@ -154,6 +155,7 @@ export interface HonoEnv {
 		requestCache: RequestCache;
 		rpcService: RpcService;
 		searchService: SearchService;
+		stageService: StageService;
 		snowflakeService: ISnowflakeService;
 		storageService: IStorageService;
 		gifService: NatsGifProvider;
@@ -171,7 +173,6 @@ export interface HonoEnv {
 		webhookRequestService: WebhookRequestService;
 		workerService: IWorkerService<WorkerTaskName>;
 		stripeService: StripeService;
-		storeEntitlementService: StoreEntitlementService;
 		applicationService: ApplicationService;
 		oauth2Service: OAuth2Service;
 		oauth2RequestService: OAuth2RequestService;

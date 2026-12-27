@@ -45,6 +45,8 @@ pub struct InstanceConfigResponse {
     pub domain_migration: DomainMigrationConfigResponse,
     #[serde(default)]
     pub voice_p2p: VoiceP2pConfigResponse,
+    #[serde(default)]
+    pub fluxer_voice: FluxerVoiceConfigResponse,
     pub captcha: CaptchaConfigResponse,
     #[serde(default)]
     pub experiment_delivery: ExperimentDeliveryConfigResponse,
@@ -54,6 +56,12 @@ pub struct InstanceConfigResponse {
     pub accounts: AccountsConfigResponse,
     #[serde(default)]
     pub guild_visits: GuildVisitsConfigResponse,
+    #[serde(default)]
+    pub self_assignable_roles: SelfAssignableRolesConfigResponse,
+    #[serde(default)]
+    pub stage_channels: StageChannelsConfigResponse,
+    #[serde(default)]
+    pub public_stats: PublicStatsConfigResponse,
     #[serde(default)]
     pub notice: Option<InstanceNoticeResponse>,
     #[serde(default)]
@@ -123,7 +131,7 @@ impl TagStyle {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct AccountIdentityConfigResponse {
     #[serde(default)]
     pub mode: AccountIdentityMode,
@@ -133,6 +141,28 @@ pub struct AccountIdentityConfigResponse {
     pub tag_style: TagStyle,
     #[serde(default)]
     pub lock_reason: Option<AccountIdentityLockReason>,
+    #[serde(default)]
+    pub tag_style_migration: Option<TagStyleMigrationResponse>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TagStyleMigrationResponse {
+    pub job_id: Option<String>,
+    pub to: TagStyle,
+    pub started_at: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TagStyleChangeRequest {
+    pub tag_style: TagStyle,
+    pub dry_run: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_job_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TagStyleChangeResponse {
+    pub job_id: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -271,6 +301,29 @@ pub struct InstanceIntegrationsResponse {
     pub email: InstanceEmailIntegrationResponse,
     #[serde(default)]
     pub bluesky: InstanceBlueskyIntegrationResponse,
+    #[serde(default)]
+    pub connection_providers: Vec<ConnectionProviderResponse>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct ConnectionProviderResponse {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: String,
+    pub issuer: Option<String>,
+    pub authorization_url: Option<String>,
+    pub token_url: Option<String>,
+    pub userinfo_url: Option<String>,
+    pub client_id: String,
+    pub scope: String,
+    pub name_claim: Option<String>,
+    pub id_path: Option<String>,
+    pub name_path: Option<String>,
+    pub profile_url_template: Option<String>,
+    pub icon_url: Option<String>,
+    pub client_secret_set: bool,
+    pub callback_url: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -331,6 +384,8 @@ pub struct InstanceBlueskyIntegrationResponse {
 pub struct InstanceMediaResponse {
     #[serde(default)]
     pub attachment_decay: InstanceAttachmentDecayResponse,
+    #[serde(default)]
+    pub proxy_attachments_through_api: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -463,6 +518,16 @@ pub struct AppBrandingConfigResponse {
     pub premium_product_name: String,
     pub premium_info_url: Option<String>,
     pub sign_in_backdrop_url: Option<String>,
+    #[serde(default)]
+    pub premium_page_color: Option<String>,
+    #[serde(default)]
+    pub premium_showcase_expressions_url: Option<String>,
+    #[serde(default)]
+    pub premium_showcase_profile_url: Option<String>,
+    #[serde(default)]
+    pub premium_showcase_stream_url: Option<String>,
+    #[serde(default)]
+    pub premium_showcase_upload_url: Option<String>,
     pub custom_css: Option<String>,
     #[serde(default)]
     pub upload_limit_message: Option<String>,
@@ -486,6 +551,11 @@ impl Default for AppBrandingConfigResponse {
             premium_product_name: default_premium_product_name(),
             premium_info_url: None,
             sign_in_backdrop_url: None,
+            premium_page_color: None,
+            premium_showcase_expressions_url: None,
+            premium_showcase_profile_url: None,
+            premium_showcase_stream_url: None,
+            premium_showcase_upload_url: None,
             custom_css: None,
             upload_limit_message: None,
             trusted_domains: Vec::new(),
@@ -544,6 +614,18 @@ pub struct SsoConfigResponse {
     pub groups_claim: Option<String>,
     #[serde(default)]
     pub group_role_mappings: Vec<SsoGroupRoleMapping>,
+    #[serde(default = "default_sso_session_lifetime_mode")]
+    pub session_lifetime_mode: String,
+    #[serde(default = "default_sso_session_lifetime_days")]
+    pub session_lifetime_days: u32,
+}
+
+fn default_sso_session_lifetime_mode() -> String {
+    "inactivity".to_string()
+}
+
+const fn default_sso_session_lifetime_days() -> u32 {
+    30
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -600,6 +682,14 @@ pub const EXPERIMENT_MAX_ROLLOUT_COUNTRY_CODES: usize = 250;
 pub const DOMAIN_MIGRATION_DEFAULT_SALT: &str = "domain-migration-v1";
 pub const VOICE_P2P_DEFAULT_SALT: &str = "voice-p2p-v1";
 pub const VOICE_P2P_MAX_PARTICIPANTS_RANGE: std::ops::RangeInclusive<u32> = 2..=4;
+pub const FLUXER_VOICE_DEFAULT_USER_SALT: &str = "fluxer-voice-user-v1";
+pub const FLUXER_VOICE_DEFAULT_NATIVE_SALT: &str = "fluxer-voice-native-v1";
+pub const FLUXER_VOICE_ROOM_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 2..=16_384;
+pub const FLUXER_VOICE_NATIVE_PLATFORMS: &[(&str, &str)] = &[
+    ("windows", "Windows"),
+    ("macos", "macOS"),
+    ("linux", "Linux"),
+];
 pub const CAPTCHA_COST_RANGE: std::ops::RangeInclusive<u32> = 1_000..=20_000;
 pub const CAPTCHA_MAX_COUNTER_RANGE: std::ops::RangeInclusive<u32> = 100..=20_000;
 
@@ -730,6 +820,118 @@ pub struct VoiceP2pConfigUpdateRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FluxerVoiceDesktopNativeConfigResponse {
+    pub enabled: bool,
+    pub platforms: Vec<String>,
+    pub forced_user_ids: Vec<String>,
+    pub user_basis_points: u32,
+    pub user_salt: String,
+}
+
+impl Default for FluxerVoiceDesktopNativeConfigResponse {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            platforms: Vec::new(),
+            forced_user_ids: Vec::new(),
+            user_basis_points: 0,
+            user_salt: FLUXER_VOICE_DEFAULT_NATIVE_SALT.to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FluxerVoiceConfigResponse {
+    pub enabled: bool,
+    pub config_version: u64,
+    pub scope_guild_voice: bool,
+    pub scope_guild_voice_by_user: bool,
+    pub scope_dm: bool,
+    pub scope_group_dm: bool,
+    pub forced_guild_ids: Vec<String>,
+    pub excluded_guild_ids: Vec<String>,
+    pub forced_user_ids: Vec<String>,
+    pub forced_user_basis_points: u32,
+    pub user_salt: String,
+    pub excluded_user_ids: Vec<String>,
+    pub room_users_max: Option<u32>,
+    pub room_connections_max: Option<u32>,
+    pub soundboard_enabled: bool,
+    pub desktop_native: FluxerVoiceDesktopNativeConfigResponse,
+}
+
+impl Default for FluxerVoiceConfigResponse {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            config_version: 0,
+            scope_guild_voice: false,
+            scope_guild_voice_by_user: false,
+            scope_dm: false,
+            scope_group_dm: false,
+            forced_guild_ids: Vec::new(),
+            excluded_guild_ids: Vec::new(),
+            forced_user_ids: Vec::new(),
+            forced_user_basis_points: 0,
+            user_salt: FLUXER_VOICE_DEFAULT_USER_SALT.to_owned(),
+            excluded_user_ids: Vec::new(),
+            room_users_max: None,
+            room_connections_max: None,
+            soundboard_enabled: false,
+            desktop_native: FluxerVoiceDesktopNativeConfigResponse::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FluxerVoiceDesktopNativeUpdateRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced_user_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_basis_points: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FluxerVoiceConfigUpdateRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_guild_voice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_guild_voice_by_user: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_dm: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_group_dm: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced_guild_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_guild_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced_user_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced_user_basis_points: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_salt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_user_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_users_max: Option<Option<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_connections_max: Option<Option<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soundboard_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_native: Option<FluxerVoiceDesktopNativeUpdateRequest>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CaptchaConfigResponse {
     pub provider: CaptchaProvider,
     pub cost: u32,
@@ -776,6 +978,8 @@ pub struct InstanceRegistrationResponse {
     #[serde(default = "default_registration_urls_enabled")]
     pub admin_registration_urls_enabled: bool,
     #[serde(default)]
+    pub pending_approval_message: Option<String>,
+    #[serde(default)]
     pub allowed_email_domains: Vec<String>,
     #[serde(default)]
     pub urls: Vec<RegistrationUrlResponse>,
@@ -786,6 +990,7 @@ impl Default for InstanceRegistrationResponse {
         Self {
             mode: RegistrationMode::Open,
             admin_registration_urls_enabled: true,
+            pending_approval_message: None,
             allowed_email_domains: Vec::new(),
             urls: Vec::new(),
         }
@@ -873,6 +1078,9 @@ pub const BRANDING_ASSET_ACCEPT: &str = ".png,.jpeg,.webp,.gif,.apng,.avif,.heic
      image/png,image/jpeg,image/webp,image/gif,image/apng,image/avif,image/heic,image/heif,\
      image/jxl,image/svg+xml";
 
+pub const BRANDING_BACKDROP_ACCEPT: &str =
+    ".png,.jpg,.jpeg,.webp,.avif,image/png,image/jpeg,image/webp,image/avif";
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrandingAssetKind {
@@ -883,10 +1091,14 @@ pub enum BrandingAssetKind {
     Favicon,
     FaviconDark,
     SignInBackdrop,
+    PremiumShowcaseExpressions,
+    PremiumShowcaseProfile,
+    PremiumShowcaseStream,
+    PremiumShowcaseUpload,
 }
 
 impl BrandingAssetKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::Icon,
         Self::Symbol,
         Self::Logo,
@@ -894,6 +1106,17 @@ impl BrandingAssetKind {
         Self::Favicon,
         Self::FaviconDark,
         Self::SignInBackdrop,
+        Self::PremiumShowcaseExpressions,
+        Self::PremiumShowcaseProfile,
+        Self::PremiumShowcaseStream,
+        Self::PremiumShowcaseUpload,
+    ];
+
+    pub const PREMIUM_SHOWCASE: [Self; 4] = [
+        Self::PremiumShowcaseExpressions,
+        Self::PremiumShowcaseProfile,
+        Self::PremiumShowcaseStream,
+        Self::PremiumShowcaseUpload,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -905,6 +1128,10 @@ impl BrandingAssetKind {
             Self::Favicon => "favicon",
             Self::FaviconDark => "favicon_dark",
             Self::SignInBackdrop => "sign_in_backdrop",
+            Self::PremiumShowcaseExpressions => "premium_showcase_expressions",
+            Self::PremiumShowcaseProfile => "premium_showcase_profile",
+            Self::PremiumShowcaseStream => "premium_showcase_stream",
+            Self::PremiumShowcaseUpload => "premium_showcase_upload",
         }
     }
 
@@ -921,6 +1148,10 @@ impl BrandingAssetKind {
             Self::Favicon => "Favicon",
             Self::FaviconDark => "Dark mode favicon",
             Self::SignInBackdrop => "Sign-in background",
+            Self::PremiumShowcaseExpressions => "Emoji card image",
+            Self::PremiumShowcaseProfile => "Profile card image",
+            Self::PremiumShowcaseStream => "Stream card image",
+            Self::PremiumShowcaseUpload => "Upload card image",
         }
     }
 
@@ -933,7 +1164,21 @@ impl BrandingAssetKind {
             Self::Favicon => branding.favicon_url.as_deref(),
             Self::FaviconDark => branding.favicon_dark_url.as_deref(),
             Self::SignInBackdrop => branding.sign_in_backdrop_url.as_deref(),
+            Self::PremiumShowcaseExpressions => {
+                branding.premium_showcase_expressions_url.as_deref()
+            }
+            Self::PremiumShowcaseProfile => branding.premium_showcase_profile_url.as_deref(),
+            Self::PremiumShowcaseStream => branding.premium_showcase_stream_url.as_deref(),
+            Self::PremiumShowcaseUpload => branding.premium_showcase_upload_url.as_deref(),
         }
+    }
+
+    pub fn is_premium_showcase(self) -> bool {
+        Self::PREMIUM_SHOWCASE.contains(&self)
+    }
+
+    pub fn is_photo(self) -> bool {
+        self == Self::SignInBackdrop || self.is_premium_showcase()
     }
 }
 
@@ -966,6 +1211,8 @@ pub struct InstanceConfigUpdateRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_p2p: Option<VoiceP2pConfigUpdateRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub fluxer_voice: Option<FluxerVoiceConfigUpdateRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub captcha: Option<CaptchaConfigUpdateRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub experiment_delivery: Option<ExperimentDeliveryConfigUpdateRequest>,
@@ -977,6 +1224,12 @@ pub struct InstanceConfigUpdateRequest {
     pub accounts: Option<AccountsConfigUpdateRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guild_visits: Option<GuildVisitsConfigUpdateRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_assignable_roles: Option<SelfAssignableRolesConfigUpdateRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage_channels: Option<StageChannelsConfigUpdateRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_stats: Option<PublicStatsConfigUpdateRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<InstanceNoticeUpdateRequest>,
 }
@@ -1027,6 +1280,29 @@ pub struct InstanceIntegrationsUpdateRequest {
     pub email: Option<InstanceEmailIntegrationUpdateRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bluesky: Option<InstanceBlueskyIntegrationUpdateRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_providers: Option<Vec<ConnectionProviderUpdateRequest>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ConnectionProviderUpdateRequest {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: String,
+    pub issuer: Option<String>,
+    pub authorization_url: Option<String>,
+    pub token_url: Option<String>,
+    pub userinfo_url: Option<String>,
+    pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    pub scope: String,
+    pub name_claim: Option<String>,
+    pub id_path: Option<String>,
+    pub name_path: Option<String>,
+    pub profile_url_template: Option<String>,
+    pub icon_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1097,6 +1373,8 @@ pub struct InstanceBlueskyKeyIntegrationUpdateRequest {
 pub struct InstanceMediaUpdateRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_decay: Option<InstanceAttachmentDecayUpdateRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_attachments_through_api: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1169,6 +1447,8 @@ pub struct AppBrandingConfigUpdateRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_backdrop_url: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub premium_page_color: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_css: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upload_limit_message: Option<Option<String>>,
@@ -1198,6 +1478,8 @@ pub struct InstanceRegistrationConfigUpdateRequest {
     pub mode: Option<RegistrationMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub admin_registration_urls_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_approval_message: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_email_domains: Option<Vec<String>>,
 }
@@ -1240,6 +1522,10 @@ pub struct SsoConfigUpdateRequest {
     pub groups_claim: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_role_mappings: Option<Vec<SsoGroupRoleMapping>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_lifetime_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_lifetime_days: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrate_identities: Option<bool>,
 }
@@ -1285,6 +1571,7 @@ pub struct CreateRegistrationUrlResponse {
 pub const INSTANT_ACCOUNTS_ESCALATION_RANGE: std::ops::RangeInclusive<u32> = 10..=1_000_000;
 pub const CLEANUP_INACTIVE_DAYS_RANGE: std::ops::RangeInclusive<u32> = 1..=3_650;
 pub const INACTIVITY_WARNING_LEAD_DAYS_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
+pub const MINIMUM_AGE_RANGE: std::ops::RangeInclusive<u32> = 13..=99;
 pub const SCHEDULED_DELETION_GRACE_HOURS: u32 = 24;
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1339,6 +1626,284 @@ pub struct GuildVisitsConfigUpdateRequest {
     pub included_user_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excluded_user_ids: Option<Vec<String>>,
+}
+
+pub const PUBLIC_STATS_GRANULARITIES: [(&str, &str); 4] = [
+    ("minute", "Minute"),
+    ("hour", "Hour"),
+    ("day", "Day"),
+    ("month", "Month"),
+];
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PublicStatsConfigResponse {
+    pub enabled: bool,
+    pub user_history: bool,
+    pub signups: bool,
+    pub granularities: Vec<String>,
+    pub available: bool,
+}
+
+impl Default for PublicStatsConfigResponse {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            user_history: true,
+            signups: false,
+            granularities: vec!["day".to_owned(), "month".to_owned()],
+            available: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct PublicStatsConfigUpdateRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_history: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signups: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub granularities: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SelfAssignableRolesConfigResponse {
+    pub enabled: bool,
+    pub user_basis_points: u32,
+    pub user_salt: String,
+    pub included_user_ids: Vec<String>,
+    pub included_guild_ids: Vec<String>,
+    pub excluded_user_ids: Vec<String>,
+}
+
+pub const SELF_ASSIGNABLE_ROLES_DEFAULT_SALT: &str = "self-assignable-roles-v1";
+
+impl Default for SelfAssignableRolesConfigResponse {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            user_basis_points: 0,
+            user_salt: SELF_ASSIGNABLE_ROLES_DEFAULT_SALT.to_owned(),
+            included_user_ids: Vec::new(),
+            included_guild_ids: Vec::new(),
+            excluded_user_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SelfAssignableRolesConfigUpdateRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_basis_points: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_salt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub included_user_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub included_guild_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_user_ids: Option<Vec<String>>,
+}
+
+pub struct StageChannelsLimit {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub min: u32,
+    pub max: u32,
+    pub default: u32,
+    pub helper: &'static str,
+}
+
+pub const STAGE_CHANNELS_LIMITS: &[StageChannelsLimit] = &[
+    StageChannelsLimit {
+        key: "max_participants",
+        label: "Participants per stage",
+        min: 1,
+        max: 100_000,
+        default: 50_000,
+        helper: "Used when the channel has no user limit.",
+    },
+    StageChannelsLimit {
+        key: "guild_audience_max",
+        label: "Audience per community",
+        min: 1,
+        max: 1_000_000,
+        default: 100_000,
+        helper: "Listeners across all stages of one community.",
+    },
+    StageChannelsLimit {
+        key: "max_speakers",
+        label: "Speakers per stage",
+        min: 1,
+        max: 50,
+        default: 50,
+        helper: "Open invites to speak count as speakers.",
+    },
+    StageChannelsLimit {
+        key: "request_queue_max",
+        label: "Raised hands per stage",
+        min: 1,
+        max: 100_000,
+        default: 1000,
+        helper: "Further hands are refused until one is lowered.",
+    },
+    StageChannelsLimit {
+        key: "origin_audience",
+        label: "Listeners in the main room",
+        min: 0,
+        max: 10_000,
+        default: 500,
+        helper: "Listeners above this go to audience rooms when audience rooms are on.",
+    },
+    StageChannelsLimit {
+        key: "shard_size",
+        label: "Listeners per audience room",
+        min: 50,
+        max: 10_000,
+        default: 1000,
+        helper: "A new audience room opens when the others in the region are full.",
+    },
+    StageChannelsLimit {
+        key: "join_rate",
+        label: "Joins per second per stage",
+        min: 1,
+        max: 100_000,
+        default: 1000,
+        helper: "Joins above this wait on the server, and the app tries again once the wait would pass the hold time.",
+    },
+    StageChannelsLimit {
+        key: "join_hold_ms",
+        label: "Join hold time (ms)",
+        min: 0,
+        max: 4000,
+        default: 3000,
+        helper: "Longest time a listener join waits on the server before the app is asked to try again.",
+    },
+    StageChannelsLimit {
+        key: "shard_join_rate",
+        label: "Joins per second per audience room",
+        min: 1,
+        max: 100_000,
+        default: 250,
+        helper: "Keeps one voice server from taking a burst of joins.",
+    },
+    StageChannelsLimit {
+        key: "token_batch_ms",
+        label: "Token batch wait (ms)",
+        min: 1,
+        max: 1000,
+        default: 25,
+        helper: "Longest wait before a batch of listener tokens is requested.",
+    },
+    StageChannelsLimit {
+        key: "token_batch_size",
+        label: "Token batch size",
+        min: 1,
+        max: 1000,
+        default: 200,
+        helper: "Most listener joins in one token batch.",
+    },
+    StageChannelsLimit {
+        key: "persist_flush_ms",
+        label: "Voice state save interval (ms)",
+        min: 100,
+        max: 60_000,
+        default: 1000,
+        helper: "How often listener voice states are saved.",
+    },
+    StageChannelsLimit {
+        key: "confirm_flush_ms",
+        label: "Join confirmation interval (ms)",
+        min: 10,
+        max: 10_000,
+        default: 250,
+        helper: "How often listener joins and leaves from the voice servers are sent on.",
+    },
+    StageChannelsLimit {
+        key: "counts_ms",
+        label: "Count update interval (ms)",
+        min: 250,
+        max: 60_000,
+        default: 2000,
+        helper: "How often stage counts are sent in smaller communities.",
+    },
+    StageChannelsLimit {
+        key: "counts_large_ms",
+        label: "Count update interval, large communities (ms)",
+        min: 250,
+        max: 120_000,
+        default: 10_000,
+        helper: "How often stage counts are sent in large communities.",
+    },
+    StageChannelsLimit {
+        key: "audience_list_ms",
+        label: "Audience list interval (ms)",
+        min: 100,
+        max: 60_000,
+        default: 1000,
+        helper: "How often one subscriber gets audience list changes.",
+    },
+    StageChannelsLimit {
+        key: "moderator_coalesce_ms",
+        label: "Moderator update window (ms)",
+        min: 0,
+        max: 10_000,
+        default: 500,
+        helper: "Raised hands and invites inside this window are sent to moderators together.",
+    },
+    StageChannelsLimit {
+        key: "auto_close_ms",
+        label: "End after no speakers (ms)",
+        min: 10_000,
+        max: 86_400_000,
+        default: 300_000,
+        helper: "A live stage with no speakers and no moderator for this long ends on its own.",
+    },
+    StageChannelsLimit {
+        key: "moderator_grace_ms",
+        label: "End after the last moderator leaves (ms)",
+        min: 5000,
+        max: 3_600_000,
+        default: 60_000,
+        helper: "A live stage ends on its own this long after its last moderator leaves.",
+    },
+    StageChannelsLimit {
+        key: "watch_coalesce_ms",
+        label: "Speaker update window, large communities (ms)",
+        min: 50,
+        max: 10_000,
+        default: 1000,
+        helper: "Speaker changes inside this window go out together to people watching the stage.",
+    },
+];
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StageChannelsConfigResponse {
+    #[serde(flatten)]
+    pub limits: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl StageChannelsConfigResponse {
+    pub fn limit(&self, limit: &StageChannelsLimit) -> u32 {
+        self.limits
+            .get(limit.key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(limit.default)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct StageChannelsConfigUpdateRequest {
+    #[serde(flatten)]
+    pub limits: std::collections::BTreeMap<&'static str, u32>,
 }
 
 impl InstanceConfigResponse {

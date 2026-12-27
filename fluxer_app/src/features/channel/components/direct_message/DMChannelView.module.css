@@ -78,7 +78,32 @@
 	z-index: 2;
 	border-radius: 624.9375rem;
 	transition: filter 220ms ease;
-	will-change: transform, filter;
+}
+
+.callParticipantAwaiting {
+	cursor: default;
+}
+
+.callParticipantAvatarButton {
+	display: flex;
+	padding: 0;
+	border: none;
+	border-radius: 624.9375rem;
+	background: transparent;
+	color: inherit;
+	cursor: context-menu;
+}
+
+.callParticipantAwaiting .callParticipantAvatar {
+	filter: brightness(0.55) saturate(0.85);
+}
+
+.callParticipantRingButton {
+	position: absolute;
+	bottom: -0.75rem;
+	left: 50%;
+	z-index: 3;
+	transform: translateX(-50%);
 }
 
 .callParticipantRinging .callParticipantAvatar {

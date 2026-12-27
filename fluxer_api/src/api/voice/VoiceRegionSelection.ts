@@ -14,12 +14,10 @@ const DISTANCE_TIE_EPSILON_KM = 0.000001;
 export function resolveVoiceRegionPreference({
 	preferredRegionId,
 	accessibleRegions,
-	availableRegions,
 	defaultRegionId,
 }: {
 	preferredRegionId: string | null;
 	accessibleRegions: Array<VoiceRegionAvailability>;
-	availableRegions: Array<VoiceRegionAvailability>;
 	defaultRegionId: string | null;
 }): VoiceRegionPreference {
 	const accessibleRegionIds = new Set(accessibleRegions.map((region) => region.id));
@@ -32,12 +30,7 @@ export function resolveVoiceRegionPreference({
 	if (defaultRegionId && accessibleRegionIds.has(defaultRegionId)) {
 		return {regionId: defaultRegionId, mode: 'automatic'};
 	}
-	const defaultRegion =
-		accessibleRegions.find((region) => region.isDefault) ?? availableRegions.find((region) => region.isDefault) ?? null;
-	if (defaultRegion) {
-		return {regionId: defaultRegion.id, mode: 'automatic'};
-	}
-	const fallbackRegion = accessibleRegions[0] ?? availableRegions[0] ?? null;
+	const fallbackRegion = accessibleRegions.find((region) => region.isDefault) ?? accessibleRegions[0] ?? null;
 	return {regionId: fallbackRegion ? fallbackRegion.id : null, mode: 'automatic'};
 }
 
@@ -45,7 +38,6 @@ export function selectVoiceRegionId({
 	preferredRegionId,
 	mode,
 	accessibleRegions,
-	availableRegions,
 	latitude,
 	longitude,
 	selectionKey,
@@ -53,7 +45,6 @@ export function selectVoiceRegionId({
 	preferredRegionId: string | null;
 	mode: VoiceRegionPreference['mode'];
 	accessibleRegions: Array<VoiceRegionAvailability>;
-	availableRegions: Array<VoiceRegionAvailability>;
 	latitude?: string;
 	longitude?: string;
 	selectionKey: string;
@@ -68,11 +59,7 @@ export function selectVoiceRegionId({
 	if (preferredRegionId) {
 		return preferredRegionId;
 	}
-	const accessibleFallback = accessibleRegions[0];
-	if (accessibleFallback) {
-		return accessibleFallback.id;
-	}
-	return availableRegions[0]?.id ?? null;
+	return accessibleRegions[0]?.id ?? null;
 }
 
 export function selectClosestPseudoRegionServer({
@@ -101,6 +88,23 @@ export function selectClosestPseudoRegionServer({
 	const preferredServers = preferServersUnderSoftLimit(accessibleServers, connectionCounts);
 	const closestServers = findClosestServers(preferredServers, userLat, userLon);
 	return selectBalancedServer(closestServers, selectionKey);
+}
+
+export function findClosestPseudoRegionServers({
+	accessibleServers,
+	latitude,
+	longitude,
+}: {
+	accessibleServers: Array<VoiceServerRecord>;
+	latitude?: string;
+	longitude?: string;
+}): Array<VoiceServerRecord> {
+	const userLat = parseCoordinate(latitude);
+	const userLon = parseCoordinate(longitude);
+	if (userLat === null || userLon === null) {
+		return [];
+	}
+	return findClosestServers(accessibleServers, userLat, userLon);
 }
 
 export function preferServersUnderSoftLimit(
@@ -195,7 +199,7 @@ function stableSelectionIndex(length: number, selectionKey: string): number {
 	return hashSelectionKey(selectionKey) % length;
 }
 
-function hashSelectionKey(selectionKey: string): number {
+export function hashSelectionKey(selectionKey: string): number {
 	let hash = 0x811c9dc5;
 	for (let index = 0; index < selectionKey.length; index += 1) {
 		hash ^= selectionKey.charCodeAt(index);

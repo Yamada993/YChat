@@ -8,10 +8,11 @@ use crate::{
         asset_path::{
             StorageKeyDecodeError, decode_storage_key, parse_entrance_sound_path,
             parse_guild_member_asset_path, parse_operator_wall_avatar_path,
-            parse_simple_asset_path, parse_standard_asset_path,
+            parse_simple_asset_path, parse_soundboard_sound_path, parse_standard_asset_path,
         },
         attachment_signature,
         cors::{self, OriginCheck},
+        default_sounds::{default_sound_bytes, serve_default_sound},
         external::serve_external,
         response::error::{text, text_with_source},
         state::AppState,
@@ -134,16 +135,18 @@ async fn serve_public_read(app: &Arc<AppState>, read: PublicRead<'_>) -> Respons
                 .attachment_signature()
                 .record(verification.verdict);
             if verification.verdict != Verdict::Valid {
-                if signature_mode == PolicyMode::Enforce {
-                    return attachment_signature::denied_response(verification.verdict);
-                }
-                attachment_signature::log_would_deny(
+                let enforced = signature_mode == PolicyMode::Enforce;
+                attachment_signature::log_refusal(
                     &app.signature_log,
+                    enforced,
                     &method,
-                    verification.verdict,
+                    verification,
                     headers,
                     request_id,
                 );
+                if enforced {
+                    return attachment_signature::denied_response(verification.verdict);
+                }
             }
             checked = Some(verification);
         }
@@ -173,6 +176,13 @@ async fn serve_public_read(app: &Arc<AppState>, read: PublicRead<'_>) -> Respons
         return serve_operator_wall_avatar(app, method, &key, headers).await;
     }
     if let Some(key) = parse_entrance_sound_path(path) {
+        return stored::serve_stored_raw(app, method, &app.cfg.storage.bucket_cdn, &key, headers)
+            .await;
+    }
+    if let Some(key) = parse_soundboard_sound_path(path) {
+        if let Some(bytes) = default_sound_bytes(&key) {
+            return serve_default_sound(method, bytes, headers);
+        }
         return stored::serve_stored_raw(app, method, &app.cfg.storage.bucket_cdn, &key, headers)
             .await;
     }
@@ -837,5 +847,73 @@ mod tests {
         assert_eq!(vec!["%75c", "EX", "download", "ucx", "width"], names);
         assert_eq!(Some("64"), filtered.get("width").map(String::as_str));
         assert_eq!(Some("1"), filtered.get("download").map(String::as_str));
+    }
+
+    #[tokio::test]
+    async fn a_proxy_re_encoded_external_path_is_authorised_only_by_its_signature() {
+        use fluxer_common::external_media_path::{
+            build_external_media_proxy_path, create_signature,
+        };
+        let tmp = tempfile::tempdir().expect("storage root");
+        let app = dispatch_app("mp", tmp.path(), &[]);
+        let signed_path = build_external_media_proxy_path("http://127.0.0.1/emojis/1.png?size=48")
+            .expect("path builds");
+        let received = signed_path.replace("%3D", "=");
+        assert_ne!(signed_path, received);
+        let signature = create_signature(&signed_path, b"secret");
+        let other = create_signature(&signed_path, b"other");
+        let query = "?format=webp&width=72&height=71";
+        let refused = dispatch_uri(
+            &app,
+            Method::GET,
+            &format!("/external/{other}/{received}{query}"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(StatusCode::UNAUTHORIZED, refused.status());
+        assert_eq!(
+            0,
+            counter(&app, "fluxer_media_proxy_blocked_url_attempts_total")
+        );
+        let authorised = dispatch_uri(
+            &app,
+            Method::GET,
+            &format!("/external/{signature}/{received}{query}"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(StatusCode::BAD_REQUEST, authorised.status());
+        assert_eq!(
+            1,
+            counter(&app, "fluxer_media_proxy_blocked_url_attempts_total")
+        );
+        assert_eq!(
+            0,
+            counter(&app, "fluxer_media_proxy_rejected_url_attempts_total")
+        );
+        let odd_port =
+            build_external_media_proxy_path("https://example.com:8080/a.png").expect("path builds");
+        let rejected = dispatch_uri(
+            &app,
+            Method::GET,
+            &format!(
+                "/external/{}/{odd_port}",
+                create_signature(&odd_port, b"secret")
+            ),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(StatusCode::BAD_REQUEST, rejected.status());
+        assert_eq!(
+            1,
+            counter(&app, "fluxer_media_proxy_blocked_url_attempts_total")
+        );
+        assert_eq!(
+            1,
+            counter(&app, "fluxer_media_proxy_rejected_url_attempts_total")
+        );
     }
 }

@@ -28,9 +28,6 @@ export type ArmedNativeAudioCapture =
 			kind: 'linux-routing';
 			linuxRule: NonNullable<NativeAudioStartOptions['linuxRule']>;
 			includeSelfWindowAudio?: boolean;
-	  }
-	| {
-			kind: 'self-window-web-audio';
 	  };
 
 type NativeAudioBridgeCleanup = (stopRemote?: boolean, endDetail?: string) => Promise<void>;
@@ -354,16 +351,6 @@ export class NativeAudioFrameChunker {
 			durationUs,
 		};
 	}
-}
-
-export async function replaceStreamAudioTrack(stream: MediaStream, nextTrack: MediaStreamTrack): Promise<void> {
-	for (const existingAudioTrack of stream.getAudioTracks()) {
-		stream.removeTrack(existingAudioTrack);
-		try {
-			existingAudioTrack.stop();
-		} catch {}
-	}
-	stream.addTrack(nextTrack);
 }
 
 function restoreTrackStop(track: MediaStreamTrack, originalStop: MediaStreamTrack['stop']): void {

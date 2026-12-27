@@ -3,10 +3,9 @@
 import type {AdminAuditService} from '@app/api/admin/services/AdminAuditService';
 import {revokeAllAuthSessions} from '@app/api/auth/AuthSessionRevocation';
 import type {UserID} from '@app/api/BrandedTypes';
-import {Config} from '@app/api/Config';
 import {SYSTEM_USER_ID} from '@app/api/constants/Core';
 import {Db} from '@app/api/database/CassandraTypes';
-import type {PaymentDisputeProduct, PaymentDisputeReviewRow} from '@app/api/database/types/PaymentDisputeTypes';
+import type {PaymentDisputeReviewRow} from '@app/api/database/types/PaymentDisputeTypes';
 import type {EnforcementActor} from '@app/api/enforcement/EnforcementActor';
 import {
 	decisionAuditMetadata,
@@ -14,21 +13,23 @@ import {
 	type PaymentDisputeClosureReason,
 } from '@app/api/enforcement/EnforcementDecisionService';
 import {hasHolderDeletionPending} from '@app/api/enforcement/SuspensionState';
+import {emitAdminAction} from '@app/api/infrastructure/events/DomainEvents';
 import type {IGatewayService} from '@app/api/infrastructure/IGatewayService';
 import type {KVAccountDeletionQueueService} from '@app/api/infrastructure/KVAccountDeletionQueueService';
 import type {UserCacheService} from '@app/api/infrastructure/UserCacheService';
 import {resolveContactEmails} from '@app/api/instance/ContactEmails';
+import {getLegalUrls} from '@app/api/instance/LegalUrls';
 import {getInstanceProductName} from '@app/api/instance/ProductName';
 import {Logger} from '@app/api/Logger';
 import {getWorkerService} from '@app/api/middleware/ServiceRegistry';
 import type {User} from '@app/api/models/User';
 import type {OAuth2TokenRepository} from '@app/api/oauth/repositories/OAuth2TokenRepository';
-import {followOperatorPassWallStanding} from '@app/api/operator_pass/OperatorPassWallStanding';
 import type {
 	PaymentDisputeRepository,
 	PaymentDisputeReviewPatch,
 } from '@app/api/payment_disputes/PaymentDisputeRepository';
 import {getPaymentDisputeReviewBlockers, isPaymentDisputeOpen} from '@app/api/payment_disputes/PaymentDisputeReviews';
+import {getBillingBranding} from '@app/api/stripe/BillingBranding';
 import type {UserRepository} from '@app/api/user/repositories/UserRepository';
 import {reschedulePendingDeletion} from '@app/api/user/services/PendingDeletionCoordinator';
 import {type SystemDmDeps, systemDmsHidden, trySendSystemDm} from '@app/api/user/services/SystemDmMessage';
@@ -95,7 +96,7 @@ function isPaymentDisputeWarningIncomplete(review: PaymentDisputeReviewRow): boo
 	return review.status === 'unjustified' && review.warned_at == null && review.reversed_at == null;
 }
 
-export function shouldCloseAfterPaymentDispute(review: PaymentDisputeReviewRow): boolean {
+function isLostAfterWarning(review: PaymentDisputeReviewRow): boolean {
 	return (
 		review.outcome === 'lost' &&
 		review.status === 'unjustified' &&
@@ -104,15 +105,12 @@ export function shouldCloseAfterPaymentDispute(review: PaymentDisputeReviewRow):
 		review.closed_at != null &&
 		review.closed_at.getTime() >= review.warning_deadline.getTime() &&
 		review.reversed_at == null &&
-		review.enforcement_decision_id == null &&
 		getPaymentDisputeReviewBlockers(review).length === 0
 	);
 }
 
-function getPaymentDisputeClosureReason(product: PaymentDisputeProduct): PaymentDisputeClosureReason {
-	return product === 'operator_pass' && !Config.instance.selfHosted
-		? DeletionReasons.OPERATOR_PASS_PAYMENT_DISPUTE
-		: DeletionReasons.BILLING_DISPUTE_OR_ABUSE;
+export function shouldCloseAfterPaymentDispute(review: PaymentDisputeReviewRow): boolean {
+	return review.enforcement_decision_id == null && isLostAfterWarning(review);
 }
 
 function getClosingDecisionId(user: User): bigint | null {
@@ -239,6 +237,7 @@ export class PaymentDisputeEnforcementService {
 				message: 'The review changed while it was being reversed',
 			});
 		}
+		emitAdminAction(params.actor.adminUserId, review.purchaser_id, 'reverse_payment_dispute');
 		return {review: reversed, decisionEnded};
 	}
 
@@ -276,7 +275,10 @@ export class PaymentDisputeEnforcementService {
 
 	async closeWaitingAccounts(reviews: ReadonlyArray<PaymentDisputeReviewRow>): Promise<number> {
 		let failed = 0;
-		for (const review of reviews.filter(shouldCloseAfterPaymentDispute)) {
+		for (const review of reviews) {
+			if (!shouldCloseAfterPaymentDispute(review)) {
+				continue;
+			}
 			const user = await this.deps.userRepository.findUnique(review.purchaser_id);
 			if (!user || user.deletionStartedAt) {
 				continue;
@@ -310,7 +312,7 @@ export class PaymentDisputeEnforcementService {
 			Logger.warn({disputeId: review.dispute_id}, 'Account of a lost unjustified payment dispute is already gone');
 			return review;
 		}
-		const reasonCode = getPaymentDisputeClosureReason(review.product);
+		const reasonCode = DeletionReasons.BILLING_DISPUTE_OR_ABUSE;
 		const closingDecisionId = getClosingDecisionId(user);
 		if (closingDecisionId !== null) {
 			return this.joinClosure(review, user, closingDecisionId, reasonCode);
@@ -380,6 +382,10 @@ export class PaymentDisputeEnforcementService {
 			);
 			return review;
 		}
+		const deletionAt = user.pendingDeletionAt ?? decision.deletion_at;
+		if (deletionAt) {
+			await this.enforceClosure(user, user, deletionAt, reasonCode);
+		}
 		const marked = await this.linkDecision(review, decisionId);
 		await this.deps.auditService.createAuditLog({
 			adminUserId: SYSTEM_USER_ID,
@@ -431,18 +437,26 @@ export class PaymentDisputeEnforcementService {
 			enforcement_decision_id: params.decisionId,
 			temp_banned_until: null,
 		});
+		await this.enforceClosure(user, updated, params.deletionAt, params.reasonCode);
+	}
+
+	private async enforceClosure(
+		user: User,
+		updated: User,
+		deletionAt: Date,
+		reasonCode: PaymentDisputeClosureReason,
+	): Promise<void> {
 		await reschedulePendingDeletion({
 			userId: user.id,
 			currentPendingDeletionAt: user.pendingDeletionAt,
-			nextPendingDeletionAt: params.deletionAt,
-			deletionReasonCode: params.reasonCode,
+			nextPendingDeletionAt: deletionAt,
+			deletionReasonCode: reasonCode,
 			deletionQueue: this.deps.kvDeletionQueue,
 		});
 		await revokeAllAuthSessions({users: this.deps.userRepository, gateway: this.deps.gatewayService}, user.id);
 		await this.deps.oauth2Tokens.deleteAllAccessTokensForUser(user.id);
 		await this.deps.oauth2Tokens.deleteAllRefreshTokensForUser(user.id);
 		await this.deps.userCacheService.setUserPartialResponseFromUser(updated);
-		await followOperatorPassWallStanding(user, updated);
 	}
 
 	private async completeWarning(review: PaymentDisputeReviewRow): Promise<PaymentDisputeDecisionResult> {
@@ -458,7 +472,8 @@ export class PaymentDisputeEnforcementService {
 			return toDecisionResult(review);
 		}
 		const params: PaymentDisputeWarningEmail = {
-			product: review.product,
+			premiumName: (await getBillingBranding()).premiumName,
+			termsUrl: getLegalUrls().termsUrl,
 			invoiceNumber: review.invoice_number ?? null,
 			orderDate: review.purchased_at ?? review.disputed_at ?? review.created_at,
 			amountMinor: review.amount_minor,
@@ -513,12 +528,11 @@ export class PaymentDisputeEnforcementService {
 			'payment_dispute_warning',
 			user.locale,
 			getPaymentDisputeWarningVariables(params, {
-				marketingBaseUrl: Config.endpoints.marketing,
 				appealsEmail: contactEmails.appealsEmail,
 				privacyEmail: contactEmails.privacyEmail,
 			}),
 			getInstanceProductName(),
-			(template) => paymentDisputeWarningSlots(template, params, user.locale, Config.endpoints.marketing),
+			(template) => paymentDisputeWarningSlots(template, params, user.locale),
 			{format: 'markdown'},
 		);
 		if (content === null) {

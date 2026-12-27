@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import {flushBootHydration} from '@app/features/boot_state/BootHydration';
+import {afterBootReveal, isBootRevealHeld} from '@app/features/boot_state/BootReveal';
 import {
 	type CompressionType,
 	GatewayCompression,
@@ -9,6 +11,7 @@ import {
 	DISPATCH_FLUSH_DELAY_MS,
 	DISPATCH_IDLE_RETRY_TIMEOUT_MS,
 	DISPATCH_IDLE_TIMEOUT_MS,
+	type GatewayDispatchFlushMode,
 	isCriticalGatewayDispatch,
 	selectGatewayDispatchFlushMode,
 	shouldRetryIdleWait,
@@ -33,12 +36,14 @@ import {
 	GatewayWireReadyState,
 	type GatewayWireTransport,
 } from '@app/features/gateway/transport/GatewayWireTransport';
+import {recordCrashBreadcrumb} from '@app/features/platform/crash_reports/Breadcrumbs';
 import {Logger, LogLevel} from '@app/features/platform/utils/AppLogger';
 import type {GatewayCustomStatusPayload} from '@app/features/user/state/CustomStatus';
 import type {GatewayErrorCode} from '@fluxer/constants/src/GatewayConstants';
 import {GatewayCloseCodes, GatewayOpcodes} from '@fluxer/constants/src/GatewayConstants';
 import type {ValueOf} from '@fluxer/constants/src/ValueOf';
 import {isRecord} from '@fluxer/record_utils/src/RecordGuards';
+import {type FluxerVoiceGatewayReach, FluxerVoiceGatewayWrites} from '@fluxer/voice_client/support';
 import EventEmitter from 'eventemitter3';
 
 const GATEWAY_TIMEOUTS = {
@@ -48,14 +53,28 @@ const GATEWAY_TIMEOUTS = {
 	MinReconnect: 1000,
 	MaxReconnect: 10000,
 	MaxReconnectWhileDispatchesFail: 60000,
+	MaxReconnectWhileShowingRestoredView: 3000,
 	ReconnectFloor: 500,
 	ReconnectSpread: 2000,
 	InvalidSessionIdentifySpread: 1000,
 	Hello: 20000,
+	MaxRetryHint: 300000,
+	MaxRetryHintJitter: 5000,
 } as const;
 
-export const MAX_DEFERRED_GATEWAY_EMITS = 1024;
-export const MAX_DEFERRED_GATEWAY_EMIT_BYTES = 16 * 1024 * 1024;
+function identifyRetryAfterMs(data: unknown): number | null {
+	if (!isRecord(data) || data.opcode !== GatewayOpcodes.IDENTIFY) return null;
+	const seconds = data.retry_after;
+	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null;
+	return Math.min(Math.ceil(seconds * 1000), GATEWAY_TIMEOUTS.MaxRetryHint);
+}
+
+function retryHintJitterMs(hintMs: number): number {
+	return Math.floor(Math.random() * Math.min(hintMs * 0.2, GATEWAY_TIMEOUTS.MaxRetryHintJitter));
+}
+
+const MAX_DEFERRED_GATEWAY_EMITS = 1024;
+const MAX_DEFERRED_GATEWAY_EMIT_BYTES = 16 * 1024 * 1024;
 const MAX_UTF8_BYTES_PER_UTF16_CODE_UNIT = 3;
 
 export const GatewayState = {
@@ -67,7 +86,7 @@ export const GatewayState = {
 
 export type GatewayState = ValueOf<typeof GatewayState>;
 
-export interface GatewayPayload {
+interface GatewayPayload {
 	op: number;
 	d?: unknown;
 	s?: number;
@@ -109,9 +128,10 @@ export interface GatewayVoiceStateUpdateParams {
 	viewer_stream_keys?: ReadonlyArray<string>;
 	connection_id: string | null;
 	p2p?: boolean;
+	fluxer_voice?: boolean;
 }
 
-export interface GatewayVoiceSignalParams {
+interface GatewayVoiceSignalParams {
 	guild_id: string | null;
 	channel_id: string;
 	to: string;
@@ -128,16 +148,19 @@ export const VoiceSignalSendResult = {
 
 export type VoiceSignalSendResult = ValueOf<typeof VoiceSignalSendResult>;
 
-export interface GatewaySocketOptions {
+interface GatewaySocketOptions {
 	token: string;
 	apiVersion: number;
 	properties: GatewaySocketProperties;
 	presence?: GatewayPresence;
 	compression?: CompressionType;
 	identifyFlags?: number;
+	ignoredEvents?: ReadonlyArray<string>;
 	initialGuildId?: string | null;
 	isMobileLayout: () => boolean;
 	geo: () => {latitude: string | null; longitude: string | null};
+	showsRestoredView: () => boolean;
+	flushesOwnVoiceState: () => boolean;
 	logName?: string;
 }
 
@@ -157,6 +180,7 @@ interface GatewayResumeProbeOptions {
 export interface GatewayErrorData {
 	code: GatewayErrorCode;
 	message: string;
+	fluxer_voice?: true;
 }
 
 function parseGatewayPayload(json: string): GatewayPayload {
@@ -182,7 +206,7 @@ function isGatewayErrorData(value: unknown): value is GatewayErrorData {
 	return isRecord(value) && typeof value.code === 'string' && typeof value.message === 'string';
 }
 
-export interface GatewayDispatchReceipt {
+interface GatewayDispatchReceipt {
 	readonly sequence: number;
 	readonly generation: number;
 }
@@ -197,7 +221,7 @@ export interface GatewayDispatchDelivery {
 
 export const MAX_GATEWAY_AUTH_TOKEN_LENGTH = 16 * 1024;
 
-export interface GatewaySocketEvents {
+interface GatewaySocketEvents {
 	connecting: () => void;
 	connected: () => void;
 	ready: (data: unknown) => void;
@@ -229,24 +253,29 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	private readonly subscriptionLedger = new GatewaySubscriptionLedger();
 	private lastSequenceNumber = 0;
 	private lastReconnectAt = 0;
+	private retryNotBefore = 0;
 	private connectStartedAt = 0;
 	private heartbeatIntervalMs: number | null = null;
 	private heartbeatTimeoutId: number | null = null;
 	private heartbeatAckTimeoutId: number | null = null;
 	private awaitingHeartbeatAck = false;
+	private readonly liveConfirmations = new Set<(live: boolean) => void>();
 	private lastHeartbeatAckAt: number | null = null;
 	private lastHeartbeatSentAt: number | null = null;
+	private readonly writes = new FluxerVoiceGatewayWrites();
 	private lastGatewayMessageAt: number | null = null;
 	private helloTimeoutId: number | null = null;
 	private resumeTimeoutId: number | null = null;
 	private reconnectTimeoutId: number | null = null;
 	private invalidSessionTimeoutId: number | null = null;
 	private isUserInitiatedDisconnect = false;
+	private socketGeneration = 0;
 	private shouldReconnectImmediately = false;
 	private deferredEmitQueue: Array<() => void> = [];
 	private deferredEmitBytes = 0;
 	private deferredEmitTimeoutId: number | null = null;
 	private deferredEmitIdleId: number | null = null;
+	private cancelRevealFlush: (() => void) | null = null;
 	private criticalWorkScheduled = false;
 	private dispatchGeneration = 0;
 	private consecutiveDispatchFailures = 0;
@@ -264,15 +293,24 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	}
 
 	private emitDeferred<K extends keyof GatewaySocketEvents>(event: K, ...args: GatewaySocketEventArgs<K>): void {
-		this.enqueueDeferredEmit(0, null, () => {
+		this.enqueueDeferredEmit(0, null, 'immediate', () => {
 			(this.emit as (event: K, ...args: GatewaySocketEventArgs<K>) => boolean)(event, ...args);
 		});
 	}
 	private emitDispatchDeferred(delivery: GatewayDispatchDelivery): void {
-		this.enqueueDeferredEmit(delivery.retainedByteSize, delivery.type, () => this.emit('dispatch', delivery));
+		const ownSessionId = this.options.flushesOwnVoiceState() ? this.activeSessionId : null;
+		const flushMode = selectGatewayDispatchFlushMode(delivery.type, delivery.data, ownSessionId);
+		this.enqueueDeferredEmit(delivery.retainedByteSize, delivery.type, flushMode, () =>
+			this.emit('dispatch', delivery),
+		);
 	}
 
-	private enqueueDeferredEmit(byteSize: number, dispatchType: string | null, run: () => void): void {
+	private enqueueDeferredEmit(
+		byteSize: number,
+		dispatchType: string | null,
+		flushMode: GatewayDispatchFlushMode,
+		run: () => void,
+	): void {
 		if (
 			this.deferredEmitQueue.length >= MAX_DEFERRED_GATEWAY_EMITS ||
 			this.deferredEmitBytes + byteSize > MAX_DEFERRED_GATEWAY_EMIT_BYTES
@@ -280,18 +318,23 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 			this.log.warn(
 				`Deferred gateway emit queue reached its bound (${this.deferredEmitQueue.length} entries, ${this.deferredEmitBytes} bytes), flushing before enqueueing`,
 			);
+			if (this.cancelRevealFlush !== null) {
+				this.clearSession();
+				this.disconnect(4000, 'Gateway delivery bound exceeded before boot reveal', true);
+				return;
+			}
 			this.flushDeferredEmits();
 		}
 		this.deferredEmitQueue.push(run);
 		this.deferredEmitBytes += byteSize;
-		this.scheduleDeferredFlush(dispatchType);
+		this.scheduleDeferredFlush(dispatchType, flushMode);
 	}
 
-	private scheduleDeferredFlush(dispatchType: string | null): void {
+	private scheduleDeferredFlush(dispatchType: string | null, flushMode: GatewayDispatchFlushMode): void {
 		if (isCriticalGatewayDispatch(dispatchType)) {
 			this.criticalWorkScheduled = true;
 		}
-		if (selectGatewayDispatchFlushMode(dispatchType) === 'immediate') {
+		if (flushMode === 'immediate') {
 			this.clearDeferredFlushWork();
 			this.flushDeferredEmits();
 			return;
@@ -348,6 +391,18 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 
 	private flushDeferredEmits(): void {
 		this.clearDeferredFlushWork();
+		if (this.options.showsRestoredView() && isBootRevealHeld()) {
+			if (this.cancelRevealFlush === null) {
+				this.cancelRevealFlush = afterBootReveal(() => {
+					this.cancelRevealFlush = null;
+					this.flushDeferredEmits();
+				});
+			}
+			return;
+		}
+		this.cancelRevealFlush?.();
+		this.cancelRevealFlush = null;
+		if (this.options.showsRestoredView()) flushBootHydration();
 		this.criticalWorkScheduled = false;
 		const queue = this.deferredEmitQueue;
 		this.deferredEmitQueue = [];
@@ -362,6 +417,8 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	}
 
 	private discardDeferredEmits(): void {
+		this.cancelRevealFlush?.();
+		this.cancelRevealFlush = null;
 		this.clearDeferredFlushWork();
 		this.criticalWorkScheduled = false;
 		this.deferredEmitQueue = [];
@@ -371,6 +428,11 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	connect(): void {
 		if (this.connectionState === GatewayState.Connecting || this.connectionState === GatewayState.Connected) {
 			this.log.debug('Ignoring connect: already connecting or connected');
+			return;
+		}
+		if (this.retryHintRemainingMs() > 0) {
+			this.updateState(GatewayState.Reconnecting);
+			this.scheduleReconnect({allowImmediate: false});
 			return;
 		}
 		this.isUserInitiatedDisconnect = false;
@@ -413,7 +475,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 			this.log.warn('Cannot simulate network disconnect: not connected');
 			return;
 		}
-		this.log.info('Simulating network disconnect with resumable close');
+		this.log.debug('Simulating network disconnect with resumable close');
 		this.disconnect(4000, 'Simulated network disconnect', true);
 	}
 
@@ -450,7 +512,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	}
 
 	probeAfterResume(reason: string, options: GatewayResumeProbeOptions = {}): void {
-		this.log.info(`Probing gateway after resume: reason=${reason}, state=${this.connectionState}`);
+		this.log.debug(`Probing gateway after resume: reason=${reason}, state=${this.connectionState}`);
 		switch (this.connectionState) {
 			case GatewayState.Connected:
 				this.verifyConnectionFreshness(reason);
@@ -535,6 +597,15 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		this.kickHeartbeat();
 	}
 
+	voiceStateReached(write: number): FluxerVoiceGatewayReach {
+		return this.writes.reached(write);
+	}
+
+	probeHeartbeat(): void {
+		if (!this.isConnected() || this.awaitingHeartbeatAck) return;
+		this.kickHeartbeat();
+	}
+
 	private kickHeartbeat(): void {
 		if (!this.heartbeatIntervalMs) return;
 		if (this.heartbeatTimeoutId != null) {
@@ -616,7 +687,11 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	}
 
 	updateVoiceStateExplicit(params: GatewayVoiceStateUpdateParams): boolean {
-		return this.sendPayload(this.buildVoiceStatePayload(params));
+		return this.writeVoiceState(params) !== null;
+	}
+
+	writeVoiceState(params: GatewayVoiceStateUpdateParams): number | null {
+		return this.sendPayload(this.buildVoiceStatePayload(params)) ? this.writes.voiceOp() : null;
 	}
 
 	sendVoiceSignal(params: GatewayVoiceSignalParams): VoiceSignalSendResult {
@@ -638,8 +713,8 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		userIds?: Array<string>;
 		presences?: boolean;
 		nonce?: string;
-	}): void {
-		if (!this.isConnected()) return;
+	}): boolean {
+		if (!this.isConnected()) return false;
 		const guildIds = params['guildIds'] ? [...new Set(params['guildIds'].filter((guildId) => guildId.length > 0))] : [];
 		const guildPayload: {
 			guild_id?: string;
@@ -651,9 +726,9 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 			guildPayload.guild_id = params['guildId'];
 		}
 		if (!guildPayload.guild_id && !guildPayload.guild_ids) {
-			return;
+			return false;
 		}
-		this.sendPayload({
+		return this.sendPayload({
 			op: GatewayOpcodes.REQUEST_GUILD_MEMBERS,
 			d: {
 				...guildPayload,
@@ -666,10 +741,11 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		});
 	}
 
-	updateGuildSubscriptions(params: {subscriptions: GatewayGuildSubscriptions}): void {
-		if (!this.isConnected()) return;
-		if (!this.sendPayload({op: GatewayOpcodes.LAZY_REQUEST, d: params})) return;
+	updateGuildSubscriptions(params: {subscriptions: GatewayGuildSubscriptions}): boolean {
+		if (!this.isConnected()) return false;
+		if (!this.sendPayload({op: GatewayOpcodes.LAZY_REQUEST, d: params})) return false;
 		this.subscriptionLedger.record(params.subscriptions);
+		return true;
 	}
 
 	requestGuildCounts(guildIds: Array<string>): void {
@@ -697,6 +773,36 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		});
 	}
 
+	createStream(params: {
+		type: 'guild' | 'call';
+		guild_id: string | null;
+		channel_id: string;
+		preferred_region?: string | null;
+	}): boolean {
+		if (!this.isConnected()) return false;
+		return this.sendPayload({op: GatewayOpcodes.STREAM_CREATE, d: params});
+	}
+
+	deleteStream(streamKey: string): boolean {
+		if (!this.isConnected()) return false;
+		return this.sendPayload({op: GatewayOpcodes.STREAM_DELETE, d: {stream_key: streamKey}});
+	}
+
+	watchStream(streamKey: string): boolean {
+		if (!this.isConnected()) return false;
+		return this.sendPayload({op: GatewayOpcodes.STREAM_WATCH, d: {stream_key: streamKey}});
+	}
+
+	pingStream(streamKey: string): boolean {
+		if (!this.isConnected()) return false;
+		return this.sendPayload({op: GatewayOpcodes.STREAM_PING, d: {stream_key: streamKey}});
+	}
+
+	setStreamPaused(streamKey: string, paused: boolean): boolean {
+		if (!this.isConnected()) return false;
+		return this.sendPayload({op: GatewayOpcodes.STREAM_SET_PAUSED, d: {stream_key: streamKey, paused}});
+	}
+
 	requestForumUnreads(params: {
 		guild_id: string;
 		channel_id: string;
@@ -707,6 +813,13 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 			op: GatewayOpcodes.REQUEST_FORUM_UNREADS,
 			d: params,
 		});
+	}
+
+	requestSoundboardSounds(guildIds: ReadonlyArray<string>): boolean {
+		if (!this.isConnected()) return false;
+		const uniqueGuildIds = [...new Set(guildIds.filter((id) => id.length > 0))];
+		if (uniqueGuildIds.length === 0) return false;
+		return this.sendPayload({op: GatewayOpcodes.REQUEST_SOUNDBOARD_SOUNDS, d: {guild_ids: uniqueGuildIds}});
 	}
 
 	setToken(token: string): void {
@@ -768,10 +881,36 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		return this.connectionState === GatewayState.Connected && this.socket?.readyState === GatewayWireReadyState.OPEN;
 	}
 
+	confirmLive(timeoutMs: number): Promise<boolean> {
+		if (!this.isConnected() || !this.heartbeatIntervalMs) {
+			return Promise.resolve(false);
+		}
+		return new Promise((resolve) => {
+			const settle = (live: boolean): void => {
+				clearTimeout(timeoutId);
+				this.liveConfirmations.delete(settle);
+				resolve(live);
+			};
+			const timeoutId = window.setTimeout(() => settle(false), timeoutMs);
+			this.liveConfirmations.add(settle);
+			if (!this.awaitingHeartbeatAck) {
+				this.kickHeartbeat();
+			}
+		});
+	}
+
+	private settleLiveConfirmations(live: boolean): void {
+		for (const settle of [...this.liveConfirmations]) {
+			settle(live);
+		}
+	}
+
 	private openSocket(): void {
 		this.teardownSocket();
+		const generation = this.socketGeneration;
 		this.buildGatewayUrl()
 			.then((url) => {
+				if (generation !== this.socketGeneration) return;
 				this.log.debug(`Opening gateway connection to ${url}`);
 				try {
 					const compression: CompressionType = this.options.compression ?? 'zstd-stream';
@@ -800,12 +939,14 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 				}
 			})
 			.catch((error) => {
+				if (generation !== this.socketGeneration) return;
 				this.log.error('Failed to build gateway URL', error);
 				this.handleConnectionFailure();
 			});
 	}
 
 	private teardownSocket(): void {
+		this.socketGeneration++;
 		if (this.payloadDecompressor) {
 			this.payloadDecompressor.destroy();
 			this.payloadDecompressor = null;
@@ -931,7 +1072,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 			event.code === GatewayCloseCodes.SESSION_TIMEOUT ||
 			resumeWasPending
 		) {
-			this.log.info(`Resume failed or session invalidated [${event.code}], clearing session to re-identify`);
+			this.log.warn(`Resume failed or session invalidated [${event.code}], clearing session to re-identify`);
 			this.clearSession();
 		}
 		if (!this.isUserInitiatedDisconnect) {
@@ -991,6 +1132,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 					session_id: string;
 				};
 				this.activeSessionId = data.session_id;
+				this.retryNotBefore = 0;
 				this.subscriptionLedger.clear();
 				this.resetHeartbeatHistory();
 				this.resetBackoffUnlessDispatchesKeepFailing();
@@ -1001,7 +1143,16 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 				this.emitDeferred('ready', payload.d);
 				break;
 			}
+			case 'RATE_LIMITED': {
+				const retryAfterMs = identifyRetryAfterMs(payload.d);
+				if (retryAfterMs !== null) {
+					this.honourRetryHint(retryAfterMs);
+					return;
+				}
+				break;
+			}
 			case 'RESUMED':
+				this.retryNotBefore = 0;
 				this.clearResumeTimeout();
 				this.resetHeartbeatHistory();
 				this.updateState(GatewayState.Connected);
@@ -1072,7 +1223,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 
 	private handleInvalidSessionPayload(payload: GatewayPayload): void {
 		const isResumable = payload.d as boolean;
-		this.log.info(`Session invalidated (resumable=${isResumable})`);
+		this.log.warn(`Session invalidated (resumable=${isResumable})`);
 		if (this.invalidSessionTimeoutId != null) {
 			clearTimeout(this.invalidSessionTimeoutId);
 			this.invalidSessionTimeoutId = null;
@@ -1096,7 +1247,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		this.clearResumeTimeout();
 		this.clearSession();
 		const delay = Math.floor(Math.random() * GATEWAY_TIMEOUTS.InvalidSessionIdentifySpread);
-		this.log.info(`Resume rejected, identifying on the same connection in ${delay}ms`);
+		this.log.warn(`Resume rejected, identifying on the same connection in ${delay}ms`);
 		this.invalidSessionTimeoutId = window.setTimeout(() => {
 			this.invalidSessionTimeoutId = null;
 			this.sendIdentify();
@@ -1106,6 +1257,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	private sendIdentify(): void {
 		this.log.info('Sending IDENTIFY to gateway');
 		const flags = this.options.identifyFlags ?? 0;
+		const ignoredEvents = this.options.ignoredEvents ?? [];
 		this.sendPayload({
 			op: GatewayOpcodes.IDENTIFY,
 			d: {
@@ -1113,6 +1265,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 				properties: this.options.properties,
 				...(this.options.presence && {presence: this.options.presence}),
 				flags,
+				...(ignoredEvents.length > 0 ? {ignored_events: ignoredEvents} : {}),
 				...(this.options.initialGuildId ? {initial_guild_id: this.options.initialGuildId} : {}),
 			},
 		});
@@ -1210,6 +1363,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		}
 		this.awaitingHeartbeatAck = true;
 		this.lastHeartbeatSentAt = Date.now();
+		this.writes.heartbeat(this.lastHeartbeatSentAt);
 		this.emitDeferred('heartbeat', this.lastSequenceNumber);
 		if (serverRequested && this.heartbeatAckTimeoutId != null) {
 			clearTimeout(this.heartbeatAckTimeoutId);
@@ -1232,11 +1386,13 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	private handleHeartbeatAck(): void {
 		this.awaitingHeartbeatAck = false;
 		this.lastHeartbeatAckAt = Date.now();
+		this.writes.acked(this.lastHeartbeatAckAt);
 		if (this.heartbeatAckTimeoutId != null) {
 			clearTimeout(this.heartbeatAckTimeoutId);
 			this.heartbeatAckTimeoutId = null;
 		}
 		this.log.debug('Heartbeat acknowledgment received');
+		this.settleLiveConfirmations(true);
 		this.emitDeferred('heartbeatAck');
 	}
 
@@ -1256,13 +1412,16 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 			this.heartbeatAckTimeoutId = null;
 		}
 		this.awaitingHeartbeatAck = false;
+		this.writes.reset();
 		this.heartbeatIntervalMs = null;
+		this.settleLiveConfirmations(false);
 		this.log.debug('Heartbeat stopped');
 	}
 
 	private resetHeartbeatHistory(): void {
 		this.lastHeartbeatAckAt = null;
 		this.lastHeartbeatSentAt = null;
+		this.writes.reset();
 	}
 
 	private handleConnectionFailure(): void {
@@ -1281,17 +1440,39 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		}
 		const allowImmediate = options.allowImmediate ?? true;
 		const wasImmediate = allowImmediate && this.shouldReconnectImmediately;
-		const delay = wasImmediate ? this.reconnectSpread() : this.nextReconnectDelay();
+		const backoff = wasImmediate ? this.reconnectSpread() : this.nextReconnectDelay();
+		const hinted = this.retryHintRemainingMs();
+		const delay = Math.max(backoff, hinted);
 		this.shouldReconnectImmediately = false;
-		this.log.info(`Scheduling reconnect in ${delay}ms${wasImmediate ? ' (immediate)' : ''}`);
+		if (hinted > backoff) {
+			this.log.info(`Scheduling reconnect in ${delay}ms (server retry hint)`);
+		} else {
+			this.log.info(`Scheduling reconnect in ${delay}ms${wasImmediate ? ' (immediate)' : ''}`);
+		}
 		this.reconnectTimeoutId = window.setTimeout(() => {
 			this.reconnectTimeoutId = null;
+			this.retryNotBefore = 0;
 			if (!this.canResumeSession()) {
-				this.log.info('Session no longer resumable, clearing state');
+				this.log.warn('Session no longer resumable, clearing state');
 				this.clearSession();
 			}
 			this.connect();
 		}, delay);
+	}
+
+	private honourRetryHint(hintMs: number): void {
+		const notBefore = Date.now() + hintMs + retryHintJitterMs(hintMs);
+		this.retryNotBefore = Math.max(this.retryNotBefore, notBefore);
+		this.log.warn(`Gateway asked to retry after ${hintMs}ms`);
+		if (this.reconnectTimeoutId != null) {
+			clearTimeout(this.reconnectTimeoutId);
+			this.reconnectTimeoutId = null;
+			this.scheduleReconnect({allowImmediate: false});
+		}
+	}
+
+	private retryHintRemainingMs(): number {
+		return Math.max(0, this.retryNotBefore - Date.now());
 	}
 
 	private reconnectSpread(): number {
@@ -1307,16 +1488,23 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		}
 		this.lastReconnectAt = now;
 		this.reconnectAttempts += 1;
-		const cap =
-			this.consecutiveDispatchFailures > 0
-				? GATEWAY_TIMEOUTS.MaxReconnectWhileDispatchesFail
-				: GATEWAY_TIMEOUTS.MaxReconnect;
+		const cap = this.reconnectCeiling();
 		const ceiling = Math.min(GATEWAY_TIMEOUTS.MinReconnect * 2 ** (this.reconnectAttempts - 1), cap);
 		const delay = Math.floor(
 			GATEWAY_TIMEOUTS.ReconnectFloor + Math.random() * (ceiling - GATEWAY_TIMEOUTS.ReconnectFloor),
 		);
 		this.log.debug(`Reconnect backoff attempt=${this.reconnectAttempts} delay=${delay}ms`);
 		return delay;
+	}
+
+	private reconnectCeiling(): number {
+		if (this.consecutiveDispatchFailures > 0) {
+			return GATEWAY_TIMEOUTS.MaxReconnectWhileDispatchesFail;
+		}
+		if (this.options.showsRestoredView()) {
+			return GATEWAY_TIMEOUTS.MaxReconnectWhileShowingRestoredView;
+		}
+		return GATEWAY_TIMEOUTS.MaxReconnect;
 	}
 
 	private resetBackoffInternal(): void {
@@ -1357,6 +1545,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 	}
 
 	private clearSession(): void {
+		if (this.cancelRevealFlush !== null) this.discardDeferredEmits();
 		const hadSession = Boolean(this.activeSessionId);
 		this.activeSessionId = null;
 		this.subscriptionLedger.clear();
@@ -1365,7 +1554,7 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		this.dispatchGeneration += 1;
 		this.resetHeartbeatHistory();
 		if (hadSession) {
-			this.log.info('Gateway session cleared');
+			this.log.debug('Gateway session cleared');
 		}
 	}
 
@@ -1449,7 +1638,8 @@ export class GatewaySocket extends EventEmitter<GatewaySocketEvents> {
 		if (this.connectionState === nextState) return;
 		const previous = this.connectionState;
 		this.connectionState = nextState;
-		this.log.info(`Gateway state ${previous} -> ${nextState}`);
+		recordCrashBreadcrumb('gateway', nextState.toLowerCase());
+		this.log.debug(`Gateway state ${previous} -> ${nextState}`);
 		this.emitDeferred('stateChange', nextState, previous);
 	}
 }

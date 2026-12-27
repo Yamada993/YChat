@@ -6,6 +6,15 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {promisify} = require('node:util');
+const {
+	copyMissingPackagedNativeArtifacts,
+	fileExists,
+	missingPackagedNativeArtifacts,
+	packagePathParts,
+	packagedResourcesDir,
+	packagedUnpackedNodeModulesDir,
+	shipsFluxerVoiceAddonOnChannel,
+} = require('./scripts/packaged-native-artifacts.cjs');
 const execFileAsync = promisify(execFile);
 const CHANNELS = {
 	stable: {
@@ -63,6 +72,7 @@ if (!channel) {
 
 const isCanary = buildChannel === 'canary';
 const isStable = buildChannel === 'stable';
+const shipsFluxerVoiceAddon = shipsFluxerVoiceAddonOnChannel(buildChannel);
 const platformArguments = new Set(process.argv.map((argument) => argument.split('=', 1)[0]));
 const linuxRequested = ['--linux', '-l'].some((selector) => platformArguments.has(selector));
 const macRequested = ['--mac', '--macos', '-m', '-o'].some((selector) => platformArguments.has(selector));
@@ -81,6 +91,13 @@ const isLinuxBuild = targetPlatform === 'linux';
 const customLinuxElectron =
 	isLinuxBuild && process.env.FLUXER_ELECTRON_DIST?.trim() ? require('./scripts/custom-electron.cjs') : null;
 const linuxElectronDist = customLinuxElectron?.resolveLinuxElectronDist() ?? null;
+const allowStockLinuxElectron = isLinuxBuild && process.env.FLUXER_ALLOW_STOCK_ELECTRON === '1';
+const pinnedElectronVersion = require('./electron/runtime.json').electronVersion;
+if (allowStockLinuxElectron && customLinuxElectron) {
+	throw new Error(
+		'FLUXER_ALLOW_STOCK_ELECTRON=1 cannot be combined with FLUXER_ELECTRON_DIST. Release builds package the patched Electron, and distro builds set only FLUXER_ALLOW_STOCK_ELECTRON=1.',
+	);
+}
 const verifiedLinuxElectronArtifacts = new Map();
 const productName = channel.productName;
 const linuxOptDirName = channel.linuxOptDirName;
@@ -154,6 +171,7 @@ const winTargets = [
 ];
 const fluxerNativePackages = [
 	'@fluxer/app-store',
+	'@fluxer/fluxer-voice',
 	'@fluxer/gateway-socket',
 	'@fluxer/mac-app-audio',
 	'@fluxer/mac-clipboard',
@@ -176,6 +194,11 @@ const fluxerNativePackages = [
 	'@fluxer/platform-info',
 	'@fluxer/webauthn',
 ];
+const fluxerVoiceAddonDebDepends = shipsFluxerVoiceAddon
+	? ['libva2 | libva2t64', 'libva-drm2 | libva-drm2t64', 'libdrm2', 'libasound2t64 | libasound2']
+	: [];
+const fluxerVoiceAddonRpmDepends = shipsFluxerVoiceAddon ? ['libva', 'libdrm', 'alsa-lib'] : [];
+const fluxerVoiceAddonPackages = shipsFluxerVoiceAddon ? ['@fluxer/fluxer-voice'] : [];
 const fluxerNativePackagesByPlatform = {
 	darwin: [
 		'@fluxer/mac-app-audio',
@@ -189,6 +212,7 @@ const fluxerNativePackagesByPlatform = {
 		'@fluxer/hardware-encoder',
 		'@fluxer/app-store',
 		'@fluxer/gateway-socket',
+		...fluxerVoiceAddonPackages,
 	],
 	win32: [
 		'@fluxer/win-process-loopback',
@@ -201,6 +225,7 @@ const fluxerNativePackagesByPlatform = {
 		'@fluxer/hardware-encoder',
 		'@fluxer/app-store',
 		'@fluxer/gateway-socket',
+		...fluxerVoiceAddonPackages,
 	],
 	linux: [
 		'@fluxer/linux-audio-capture',
@@ -214,6 +239,7 @@ const fluxerNativePackagesByPlatform = {
 		'@fluxer/hardware-encoder',
 		'@fluxer/app-store',
 		'@fluxer/gateway-socket',
+		...fluxerVoiceAddonPackages,
 	],
 };
 const velopackNativeFiles = [
@@ -319,6 +345,10 @@ const nativeRuntimeFilePatterns = [
 	'node_modules/@fluxer/gateway-socket/index.js',
 	'node_modules/@fluxer/gateway-socket/loader-diagnostics.cjs',
 	'node_modules/@fluxer/gateway-socket/*.node',
+	'node_modules/@fluxer/fluxer-voice/package.json',
+	'node_modules/@fluxer/fluxer-voice/index.js',
+	'node_modules/@fluxer/fluxer-voice/loader-diagnostics.cjs',
+	'node_modules/@fluxer/fluxer-voice/*.node',
 	'node_modules/.pnpm/@fluxer+*/node_modules/@fluxer/*/loader-diagnostics.cjs',
 	'node_modules/.pnpm/@fluxer+*/node_modules/@fluxer/*/pure.cjs',
 	'node_modules/.pnpm/@fluxer+win-process-loopback@*/node_modules/@fluxer/win-process-loopback/*.node',
@@ -346,13 +376,13 @@ const nativeRuntimeFilePatterns = [
 	'node_modules/.pnpm/@fluxer+hardware-encoder@*/node_modules/@fluxer/hardware-encoder/*.node',
 	'node_modules/.pnpm/@fluxer+app-store@*/node_modules/@fluxer/app-store/*.node',
 	'node_modules/.pnpm/@fluxer+gateway-socket@*/node_modules/@fluxer/gateway-socket/*.node',
+	'node_modules/.pnpm/@fluxer+fluxer-voice@*/node_modules/@fluxer/fluxer-voice/*.node',
 ];
 const nativeBuildArtifactExcludes = [
 	'!node_modules/@fluxer/**/src/**/*',
 	'!node_modules/@fluxer/**/target/**/*',
 	'!node_modules/@fluxer/**/build/**/*',
 	'!node_modules/@fluxer/**/Cargo.toml',
-	'!node_modules/@fluxer/**/Cargo.lock',
 	'!node_modules/@fluxer/**/CMakeLists.txt',
 	'!node_modules/@fluxer/**/tsconfig.json',
 	'!node_modules/@fluxer/**/*.d.ts',
@@ -545,6 +575,12 @@ function expectedNativeRuntimeArtifactsForArch(platform, arch) {
 		packageName: '@fluxer/gateway-socket',
 		relativePath: `gateway-socket.${tag}.node`,
 	});
+	if (shipsFluxerVoiceAddon) {
+		artifacts.push({
+			packageName: '@fluxer/fluxer-voice',
+			relativePath: `fluxer-voice.${tag}.node`,
+		});
+	}
 	if (platform === 'darwin') {
 		artifacts.push({
 			packageName: '@fluxer/mac-app-audio',
@@ -637,7 +673,7 @@ async function expectedNativeRuntimeArtifactsForAppDir(platform, arch, appDir) {
 	const artifacts = expectedNativeRuntimeArtifacts(platform, arch);
 	if (platform !== 'linux') return artifacts;
 	const webAuthnRoot = path.join(appDir, 'node_modules', '@fluxer', 'webauthn');
-	const linuxWebAuthnRuntimeLibraries = new Set(['libfido2.so.1']);
+	const linuxWebAuthnRuntimeLibraries = new Set(process.env.FLUXER_SYSTEM_LIBS === '1' ? [] : ['libfido2.so.1']);
 	try {
 		for (const entry of await fs.readdir(webAuthnRoot, {withFileTypes: true})) {
 			if (entry.isFile() && isLinuxSharedLibraryArtifact(entry.name)) {
@@ -654,14 +690,6 @@ async function expectedNativeRuntimeArtifactsForAppDir(platform, arch, appDir) {
 		});
 	}
 	return artifacts;
-}
-
-function packagePathParts(packageName) {
-	const parts = packageName.split('/');
-	if (parts.length === 2 && parts[0].startsWith('@')) {
-		return parts;
-	}
-	return [packageName];
 }
 
 function readBundledRendererVersion() {
@@ -691,18 +719,6 @@ function resolveAppDir(context) {
 		throw new Error('Unable to resolve electron-builder app directory for native artifact verification.');
 	}
 	return appDir;
-}
-
-async function fileExists(filePath) {
-	return fs
-		.stat(filePath)
-		.then((stat) => stat.isFile())
-		.catch((error) => {
-			if (error && error.code === 'ENOENT') {
-				return false;
-			}
-			throw error;
-		});
 }
 
 function darwinMachOArchFromLabel(label) {
@@ -815,16 +831,45 @@ async function verifyNativePackageInputs(context) {
 	await verifyDarwinNativeArchitectures(platform, arch, entries, 'before packaging');
 }
 
+async function stockLinuxElectronVersion(context) {
+	const electronDist = context.packager.config.electronDist;
+	if (typeof electronDist === 'string' && electronDist !== '') {
+		try {
+			const version = await fs.readFile(
+				path.join(path.resolve(context.packager.projectDir, electronDist), 'version'),
+				'utf8',
+			);
+			return version.trim().replace(/^v/u, '');
+		} catch (error) {
+			if (error?.code !== 'ENOENT') throw error;
+		}
+	}
+	return context.packager.framework.version;
+}
+
+async function verifyStockLinuxElectronMajor(context) {
+	const expected = pinnedElectronVersion.split('.')[0];
+	const actual = await stockLinuxElectronVersion(context);
+	if (actual.split('.')[0] !== expected) {
+		throw new Error(
+			`FLUXER_ALLOW_STOCK_ELECTRON=1 packages Electron ${actual}, but this shell is built for Electron ${expected}. Use an Electron ${expected} release.`,
+		);
+	}
+	console.log(`Packaging stock Electron ${actual} without the VA-API patch (FLUXER_ALLOW_STOCK_ELECTRON=1).`);
+}
+
 async function beforePack(context) {
 	if (linuxElectronDist && context.electronPlatformName !== 'linux') {
 		throw new Error(
 			'The patched Linux Electron distribution cannot package other platforms. Use separate electron-builder invocations for Linux and macOS or Windows.',
 		);
 	}
-	if (context.electronPlatformName === 'linux') {
+	if (context.electronPlatformName === 'linux' && allowStockLinuxElectron) {
+		await verifyStockLinuxElectronMajor(context);
+	} else if (context.electronPlatformName === 'linux') {
 		if (!linuxElectronDist) {
 			throw new Error(
-				'Linux packaging requires patched Electron. Set FLUXER_ELECTRON_DIST to the directory containing its ZIP and build manifest.',
+				'Linux packaging requires patched Electron. Set FLUXER_ELECTRON_DIST to the directory containing its ZIP and build manifest, or set FLUXER_ALLOW_STOCK_ELECTRON=1 to package any Electron of the same major version.',
 			);
 		}
 		let arch;
@@ -841,31 +886,43 @@ async function beforePack(context) {
 		);
 	}
 	await verifyNativePackageInputs(context);
+	await verifyFluxerVoiceNoticesSource(context);
+}
+
+const FLUXER_VOICE_NOTICES_SOURCE = path.join(__dirname, '..', 'fluxer_voice', 'desktop', 'THIRD_PARTY_NOTICES.md');
+const FLUXER_VOICE_NOTICES_RESOURCE = 'fluxer-voice/THIRD_PARTY_NOTICES.md';
+
+function packagesFluxerVoiceAddon(context) {
+	return expectedNativeRuntimeArtifactsForArch(context.electronPlatformName, normalizeArch(context.arch)).some(
+		(artifact) => artifact.packageName === '@fluxer/fluxer-voice',
+	);
+}
+
+async function verifyFluxerVoiceNoticesSource(context) {
+	if (!packagesFluxerVoiceAddon(context) || (await fileExists(FLUXER_VOICE_NOTICES_SOURCE))) return;
+	throw new Error(
+		`The fluxer-voice addon is packaged for ${context.electronPlatformName}/${normalizeArch(context.arch)} but its notices are missing: ${FLUXER_VOICE_NOTICES_SOURCE}. Run \`cargo run -p fluxer-ci -- desktop-native-notices\` to regenerate them.`,
+	);
+}
+
+async function verifyPackagedFluxerVoiceNotices(context) {
+	if (!packagesFluxerVoiceAddon(context)) return;
+	const noticesPath = path.join(packagedResourcesDir(context), ...FLUXER_VOICE_NOTICES_RESOURCE.split('/'));
+	if (await fileExists(noticesPath)) return;
+	throw new Error(
+		`The packaged app for ${context.electronPlatformName}/${normalizeArch(context.arch)} ships the fluxer-voice addon without ${FLUXER_VOICE_NOTICES_RESOURCE}: ${noticesPath}`,
+	);
 }
 
 async function verifyPackagedNativeArtifacts(context) {
 	const platform = context.electronPlatformName;
 	const arch = normalizeArch(context.arch);
 	const appDir = resolveAppDir(context);
-	const missing = [];
-	const entries = [];
-	for (const artifact of await expectedNativeRuntimeArtifactsForAppDir(platform, arch, appDir)) {
-		const artifactPath = path.join(
-			context.appOutDir,
-			'resources',
-			'app.asar.unpacked',
-			'node_modules',
-			...packagePathParts(artifact.packageName),
-			artifact.relativePath,
-		);
-		entries.push({
-			label: `${artifact.packageName}/${artifact.relativePath}`,
-			path: artifactPath,
-		});
-		if (!(await fileExists(artifactPath))) {
-			missing.push(`${artifact.packageName}/${artifact.relativePath}`);
-		}
-	}
+	const {entries, missing} = await missingPackagedNativeArtifacts(
+		context,
+		await expectedNativeRuntimeArtifactsForAppDir(platform, arch, appDir),
+		buildChannel,
+	);
 	if (missing.length > 0) {
 		throw new Error(
 			[
@@ -878,27 +935,16 @@ async function verifyPackagedNativeArtifacts(context) {
 	await verifyDarwinNativeArchitectures(platform, arch, entries, 'after packaging');
 }
 
-async function copyMissingPackagedNativeArtifacts(context) {
+async function copyExpectedPackagedNativeArtifacts(context) {
 	const platform = context.electronPlatformName;
 	const arch = normalizeArch(context.arch);
 	const appDir = resolveAppDir(context);
-	for (const artifact of await expectedNativeRuntimeArtifactsForAppDir(platform, arch, appDir)) {
-		const packageParts = packagePathParts(artifact.packageName);
-		const sourcePath = path.join(appDir, 'node_modules', ...packageParts, artifact.relativePath);
-		const targetPath = path.join(
-			context.appOutDir,
-			'resources',
-			'app.asar.unpacked',
-			'node_modules',
-			...packageParts,
-			artifact.relativePath,
-		);
-		if ((await fileExists(targetPath)) || !(await fileExists(sourcePath))) {
-			continue;
-		}
-		await fs.mkdir(path.dirname(targetPath), {recursive: true});
-		await fs.copyFile(sourcePath, targetPath);
-	}
+	await copyMissingPackagedNativeArtifacts(
+		context,
+		await expectedNativeRuntimeArtifactsForAppDir(platform, arch, appDir),
+		appDir,
+		buildChannel,
+	);
 }
 
 async function removeIfExists(targetPath) {
@@ -906,7 +952,7 @@ async function removeIfExists(targetPath) {
 }
 
 async function cleanupNativeBuildIntermediates(context) {
-	const unpackedNodeModules = path.join(context.appOutDir, 'resources', 'app.asar.unpacked', 'node_modules');
+	const unpackedNodeModules = packagedUnpackedNodeModulesDir(context, buildChannel);
 	const entries = await fs.readdir(unpackedNodeModules, {withFileTypes: true}).catch((error) => {
 		if (error && error.code === 'ENOENT') {
 			return [];
@@ -1115,13 +1161,6 @@ async function verifyLinuxGlibcCompatibility(context) {
 
 const NATIVE_MODULE_PREFLIGHT_MODULES = require('./src/main/NativeModulePreflightModules.json');
 
-function packagedResourcesDir(context) {
-	if (context.electronPlatformName === 'darwin' || context.electronPlatformName === 'mas') {
-		return path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources');
-	}
-	return path.join(context.appOutDir, 'resources');
-}
-
 async function readAsarFileList(asarPath) {
 	const handle = await fs.open(asarPath, 'r');
 	try {
@@ -1193,7 +1232,7 @@ async function readAsarEntry(asarPath, entryPath) {
 }
 
 async function afterPack(context) {
-	if (context.electronPlatformName === 'linux') {
+	if (context.electronPlatformName === 'linux' && !allowStockLinuxElectron) {
 		if (!customLinuxElectron) {
 			throw new Error('Custom Electron was not configured before Linux packaging.');
 		}
@@ -1202,10 +1241,11 @@ async function afterPack(context) {
 			verifiedLinuxElectronArtifacts.get(normalizeArch(context.arch)),
 		);
 	}
-	await copyMissingPackagedNativeArtifacts(context);
+	await copyExpectedPackagedNativeArtifacts(context);
 	await cleanupNativeBuildIntermediates(context);
 	await addLinuxLegacyBinarySymlink(context);
 	await verifyPackagedNativeArtifacts(context);
+	await verifyPackagedFluxerVoiceNotices(context);
 	await verifyPreflightModulesPackaged(context);
 	await verifyLinuxGlibcCompatibility(context);
 }
@@ -1720,9 +1760,10 @@ module.exports = {
 			to: 'badges',
 			filter: ['**/*'],
 		},
-		...(buildChannel === 'development' && targetPlatform === 'darwin'
+		...(targetPlatform === 'darwin'
 			? [{from: `build_resources/${iconDir}/_compiled/Assets.car`, to: 'Assets.car'}]
 			: []),
+		...(shipsFluxerVoiceAddon ? [{from: FLUXER_VOICE_NOTICES_SOURCE, to: FLUXER_VOICE_NOTICES_RESOURCE}] : []),
 	],
 	asar: {
 		smartUnpack: false,
@@ -1753,6 +1794,7 @@ module.exports = {
 			'node_modules/@fluxer/webauthn/*.so*',
 			'node_modules/@fluxer/app-store/*.node',
 			'node_modules/@fluxer/gateway-socket/*.node',
+			'node_modules/@fluxer/fluxer-voice/*.node',
 			'node_modules/.pnpm/@fluxer+win-process-loopback@*/node_modules/@fluxer/win-process-loopback/*.node',
 			...winGameCaptureTargetArchs.map(
 				(arch) =>
@@ -1778,6 +1820,7 @@ module.exports = {
 			'node_modules/.pnpm/@fluxer+webauthn@*/node_modules/@fluxer/webauthn/*.so*',
 			'node_modules/.pnpm/@fluxer+app-store@*/node_modules/@fluxer/app-store/*.node',
 			'node_modules/.pnpm/@fluxer+gateway-socket@*/node_modules/@fluxer/gateway-socket/*.node',
+			'node_modules/.pnpm/@fluxer+fluxer-voice@*/node_modules/@fluxer/fluxer-voice/*.node',
 		],
 	},
 	compression: 'normal',
@@ -1826,9 +1869,8 @@ module.exports = {
 			NSMicrophoneUsageDescription: 'YChat needs access to your microphone to enable voice chat features.',
 			NSCameraUsageDescription: 'YChat needs access to your camera to enable video chat features.',
 			NSAppleEventsUsageDescription: 'YChat needs access to Apple Events for automation features.',
-			NSAudioCaptureUsageDescription: 'YChat captures audio from the screen or window you choose to share.',
 			NSScreenCaptureUsageDescription: 'YChat captures the screen or window you choose to share.',
-			...(buildChannel === 'development' ? {CFBundleIconName: 'AppIcon'} : {}),
+			CFBundleIconName: 'AppIcon',
 			NSLocalNetworkUsageDescription:
 				'YChat needs local network access to reach a YChat instance you host on your own network. It never scans your network or connects to devices you have not pointed it at.',
 		},
@@ -1852,7 +1894,7 @@ module.exports = {
 		target: winTargets,
 	},
 	linux: {
-		icon: `build_resources/${iconDir}/1024x1024.png`,
+		icon: `build_resources/${iconDir}`,
 		category: 'Network;InstantMessaging;Chat;',
 		target: [
 			{
@@ -1896,6 +1938,7 @@ module.exports = {
 			'libsecret-1-0',
 			'libpulse0',
 			'libpipewire-0.3-0t64 | libpipewire-0.3-0',
+			...fluxerVoiceAddonDebDepends,
 			'libstdc++6',
 			'libgcc-s1',
 		],
@@ -1919,6 +1962,7 @@ module.exports = {
 			'libsecret',
 			'pulseaudio-libs',
 			'pipewire-libs',
+			...fluxerVoiceAddonRpmDepends,
 			'libstdc++',
 			'libgcc',
 		],

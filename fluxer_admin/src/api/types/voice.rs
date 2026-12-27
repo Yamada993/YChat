@@ -10,6 +10,8 @@ pub struct VoiceRegion {
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub is_default: Option<bool>,
+    #[serde(default)]
+    pub hidden: bool,
     pub vip_only: Option<bool>,
     #[serde(default)]
     pub required_guild_features: Vec<String>,
@@ -44,9 +46,24 @@ pub struct VoiceServer {
     pub public_ipv4: Option<String>,
     #[serde(default)]
     pub public_ipv6: Option<String>,
+    #[serde(default = "default_voice_server_backend")]
+    pub backend: String,
+    #[serde(default)]
+    pub media_origin: Option<String>,
     pub health: Option<VoiceServerHealth>,
     #[serde(default)]
     pub duplicate_api_key: bool,
+}
+
+pub const VOICE_SERVER_BACKENDS: &[(&str, &str)] = &[
+    ("livekit", "LiveKit"),
+    ("fluxer_voice", "Fluxer voice server"),
+];
+
+pub const FLUXER_VOICE_BACKEND: &str = "fluxer_voice";
+
+fn default_voice_server_backend() -> String {
+    VOICE_SERVER_BACKENDS[0].0.to_owned()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

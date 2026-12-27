@@ -1,35 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {createTestAccount} from '@app/api/auth/tests/AuthTestUtils';
-import {Config} from '@app/api/Config';
-import {createGuild, createRole, getMember} from '@app/api/guild/tests/GuildTestUtils';
+import {GuildMemberOperationsService} from '@app/api/guild/services/member/GuildMemberOperationsService';
 import {type ApiTestHarness, createApiTestHarness} from '@app/api/test/ApiTestHarness';
 import {createBuilder} from '@app/api/test/TestRequestBuilder';
 import {APIErrorCodes} from '@fluxer/constants/src/ApiErrorCodes';
 import {UserPremiumTypes} from '@fluxer/constants/src/UserConstants';
-import {afterAll, beforeAll, beforeEach, describe, expect, test} from 'vitest';
+import {MaxGuildsError} from '@fluxer/errors/src/domains/guild/MaxGuildsError';
+import {afterAll, beforeAll, beforeEach, describe, expect, test, vi} from 'vitest';
 
 describe('Stripe Webhook Edge Cases', () => {
 	let harness: ApiTestHarness;
-	let originalVisionariesGuildId: string | undefined;
-	let originalVisionariesGuildVisionaryRoleId: string | undefined;
 	beforeAll(async () => {
 		harness = await createApiTestHarness();
-		originalVisionariesGuildId = Config.instance.visionariesGuildId ?? undefined;
-		originalVisionariesGuildVisionaryRoleId = Config.instance.visionariesGuildVisionaryRoleId ?? undefined;
 	});
 	afterAll(async () => {
 		await harness.shutdown();
-		Config.instance.visionariesGuildId = originalVisionariesGuildId;
-		Config.instance.visionariesGuildVisionaryRoleId = originalVisionariesGuildVisionaryRoleId;
 	});
 	beforeEach(async () => {
 		await harness.resetData();
-		const owner = await createTestAccount(harness);
-		const visionariesGuild = await createGuild(harness, owner.token, 'Visionaries Webhook Test Guild');
-		const visionaryRole = await createRole(harness, owner.token, visionariesGuild.id, {name: 'Visionary'});
-		Config.instance.visionariesGuildId = visionariesGuild.id;
-		Config.instance.visionariesGuildVisionaryRoleId = visionaryRole.id;
 	});
 	describe('Lifetime + subscription conflicts', () => {
 		test('cannot redeem plutonium gift when already have visionary', async () => {
@@ -56,35 +45,33 @@ describe('Stripe Webhook Edge Cases', () => {
 		});
 	});
 	describe('Gift code redemption behavior', () => {
-		test('redeeming lifetime gift code grants visionary', async () => {
+		test('redeeming a lifetime gift code grants visionary when the receiver is at the community limit', async () => {
 			const gifter = await createTestAccount(harness);
 			const receiver = await createTestAccount(harness);
 			await createBuilder(harness, gifter.token)
-				.post('/test/gifts/LIFETIMEGIFT123')
+				.post('/test/gifts/LIFETIMECAP1')
 				.body({
 					duration_type: 'months',
 					duration_quantity: 0,
 					created_by_user_id: gifter.userId.toString(),
-					visionary_sequence_number: 0,
+					visionary_sequence_number: 2,
 				})
 				.execute();
-			const receiverBefore = await createBuilder<{
-				premium_type: number;
-			}>(harness, receiver.token)
-				.get('/users/@me')
-				.execute();
-			expect(receiverBefore.premium_type).toBe(UserPremiumTypes.NONE);
-			await createBuilder(harness, receiver.token).post('/gifts/LIFETIMEGIFT123/redeem').expect(204).execute();
-			const receiverAfter = await createBuilder<{
-				premium_type: number;
-				premium_lifetime_sequence: number | null;
-			}>(harness, receiver.token)
+			const limit = vi
+				.spyOn(
+					GuildMemberOperationsService.prototype as unknown as {enforceGuildLimit: () => Promise<void>},
+					'enforceGuildLimit',
+				)
+				.mockRejectedValue(new MaxGuildsError(1));
+			try {
+				await createBuilder(harness, receiver.token).post('/gifts/LIFETIMECAP1/redeem').expect(204).execute();
+			} finally {
+				limit.mockRestore();
+			}
+			const receiverAfter = await createBuilder<{premium_type: number}>(harness, receiver.token)
 				.get('/users/@me')
 				.execute();
 			expect(receiverAfter.premium_type).toBe(UserPremiumTypes.LIFETIME);
-			expect(receiverAfter.premium_lifetime_sequence).toBe(0);
-			const member = await getMember(harness, receiver.token, Config.instance.visionariesGuildId!, receiver.userId);
-			expect(member.roles).toContain(Config.instance.visionariesGuildVisionaryRoleId);
 		});
 		test('redeeming 1-month gift code grants subscription premium', async () => {
 			const gifter = await createTestAccount(harness);

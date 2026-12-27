@@ -11,8 +11,9 @@
 	"scripts": {
 		"build": "node scripts/build.mjs",
 		"generate:windows-badges": "electron scripts/generate-windows-badges.mjs",
-		"set-channel": "../tools/ci/run.sh build-desktop --step set_build_channel",
-		"typecheck": "pnpm set-channel && tsc --noEmit"
+		"package:dir": "node scripts/build.mjs && electron-builder --config electron-builder.config.cjs --dir",
+		"test": "vitest run",
+		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
 		"@fluxer/constants": "workspace:*",
@@ -32,15 +33,12 @@
 		"electron": "44.10.0",
 		"electron-builder": "27.0.0-alpha.8",
 		"esbuild": "catalog:",
-		"typescript": "catalog:ts7"
-	},
-	"knip": {
-		"ignoreDependencies": [
-			"electron-builder"
-		]
+		"typescript": "catalog:ts7",
+		"vitest": "catalog:"
 	},
 	"optionalDependencies": {
 		"@fluxer/app-store": "file:./native/app-store",
+		"@fluxer/fluxer-voice": "file:../fluxer_voice/desktop",
 		"@fluxer/gateway-socket": "file:./native/gateway-socket",
 		"@fluxer/hardware-encoder": "file:./native/hardware-encoder",
 		"@fluxer/linux-audio-capture": "file:./native/linux-audio-capture",

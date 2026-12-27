@@ -12,68 +12,16 @@ const DATE = new Date('2026-10-01T23:30:00Z');
 
 const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 	account_deletion_cancelled: {},
+	account_deletion_completed: {},
 	account_deletion_scheduled_inactivity: {deletion_date: 'Dec 1, 2026'},
 	account_deletion_scheduled_requested: {deletion_date: 'Dec 14, 2026'},
-	billing_credit_note: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
-		sellerEmail: 'support@fluxer.com',
-		amountFormatted: '$4.99',
-		numbered: 'yes',
-		invoiceNumber: 'B1Q2W3E4-0001',
-		upcoming: 'no',
-	},
+
 	bulk_message_deletion_completed: {message_count: 1240, channel_count: 18},
-	donation_cancellation_confirmation: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
-		sellerEmail: 'support@fluxer.com',
-		receivedFormatted: 'October 1, 2026 at 11:30 PM UTC',
-		endsAt: DATE,
-		reference: 'sub_123',
-		unpaid: 'no',
-		unpaidFormatted: '',
-	},
-	donation_card_expiring: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
-		sellerEmail: 'support@fluxer.com',
-		branded: 'yes',
-		brand: 'Visa',
-		last4: '4242',
-		expiryFormatted: 'October 2026',
-		chargeAt: DATE,
-		amountFormatted: '$4.99',
-		tax: 'yes',
-	},
-	donation_confirmation: {amount: '$5.00', interval: 'month', paidAt: DATE},
-	donation_magic_link: {minutes: 15},
-	donation_payment_failed: {reason: 'declined', attemptedAt: DATE, amountFormatted: '$5.00'},
-	donation_receipt: {
-		interval: 'month',
-		paidAt: DATE,
-		periodStart: DATE,
-		periodEnd: DATE,
-		amountFormatted: '$5.00',
-		pdf: 'yes',
-		invoiceLinkUntil: DATE,
-	},
-	donation_refund_receipt: {refundedAt: DATE, amountFormatted: '$5.00'},
-	donation_renewal_notice: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
-		sellerEmail: 'support@fluxer.com',
-		method: 'card',
-		brand: 'Visa',
-		last4: '4242',
-		methodName: '',
-		chargeAt: DATE,
-		nextFormatted: '$49.99',
-		regularFormatted: '$49.99',
-		tax: 'yes',
-		differs: 'no',
-		cancelByFormatted: 'October 1, 2026 at 11:30 PM UTC',
-	},
 	dsa_report_resolved: {
 		outcome: 'removed',
 		appeals_email: 'appeals@fluxer.com',
 		target: 'message_community',
+		concern: 'other',
 		reportedAt: DATE,
 		username: 'example',
 		communityName: 'Fluxer HQ',
@@ -112,57 +60,20 @@ const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 	inactivity_warning: {deletionDate: DATE, lastActiveDate: DATE},
 	ip_authorization: {},
 	mfa_backup_codes_view: {minutes: 10},
-	operator_pass_invoice: {
-		paidAt: DATE,
-		amountFormatted: '$199.00',
-		taxFormatted: '$39.80',
-		pdf: 'no',
-		invoiceLinkUntil: DATE,
-	},
-	operator_pass_offer_accepted: {recipientName: 'Grace', remainingCount: 2},
-	operator_pass_offer_ended: {otherName: 'Grace', ended: 'declined'},
-	operator_pass_offer_received: {senderName: 'Ada', arrivesAt: '2026-10-12'},
-	operator_pass_perks_removed: {scope: 'temporary', until: DATE, automated: 'no'},
-	operator_pass_purchase_confirmation: {
-		termsVersion: '2026-10-18',
-		orderDate: DATE,
-		quantity: 2,
-		priceFormatted: '$199',
-		withdrawalEndsOn: '2026-11-08',
-		waiverConsentAt: DATE,
-		consentText: 'Deliver all 2 passes now.',
-		wallName: 'Ada',
-		wallOptOut: 'no',
-		sellerEmail: 'support@fluxer.com',
-	},
-	operator_pass_refund_receipt: {orderDate: DATE, refundedAt: DATE, amountFormatted: '$199', full: 'yes'},
-	operator_pass_removal_notice: {replyDays: 7},
-	operator_pass_revoked: {cause: 'refund', lastPass: 'yes'},
-	operator_pass_sale_open: {priceFormatted: '$199', priceEndsOn: '2027-01-01'},
-	operator_pass_waitlist_verification: {},
-	operator_pass_wall_hidden: {reason: 'guidelines'},
-	operator_pass_wall_name_replaced: {target: 'both', shown: 'username', reason: 'rights'},
-	operator_pass_welcome: {founderName: 'Hampus', deliveredAt: DATE, wallName: 'Ada', wallOptOut: 'no'},
-	operator_pass_withdrawal_receipt: {
-		cancellation: 'no',
-		receivedAt: DATE,
-		orderDate: DATE,
-		amountFormatted: '$199',
-		lastPass: 'no',
-		refundViaDispute: 'no',
-	},
 	password_change_verification: {minutes: 10},
 	password_reset: {},
 	payment_dispute_warning: {
 		appeals_email: 'appeals@fluxer.com',
 		privacy_email: 'privacy@fluxer.com',
-		product: 'plutonium',
+		premiumName: 'Plutonium',
 		orderDate: DATE,
 		warningDate: DATE,
 	},
 	plutonium_cancellation_confirmation: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
+		sellerAddress: '1 Example Street, London, United Kingdom',
 		sellerEmail: 'support@fluxer.com',
+		sellerLine: 'Example Ltd, 12345678',
+		sellerDetails: 'The seller is Example Ltd.',
 		receivedFormatted: 'October 1, 2026 at 11:30 PM UTC',
 		endsAt: DATE,
 		reference: 'sub_123',
@@ -172,8 +83,10 @@ const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 		plan: 'yearly',
 	},
 	plutonium_card_expiring: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
+		sellerAddress: '1 Example Street, London, United Kingdom',
 		sellerEmail: 'support@fluxer.com',
+		sellerLine: 'Example Ltd, 12345678',
+		sellerDetails: 'The seller is Example Ltd.',
 		branded: 'yes',
 		brand: 'Visa',
 		last4: '4242',
@@ -184,17 +97,19 @@ const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 		premiumName: 'Plutonium',
 	},
 	plutonium_ended_unpaid: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
+		sellerAddress: '1 Example Street, London, United Kingdom',
 		sellerEmail: 'support@fluxer.com',
+		sellerLine: 'Example Ltd, 12345678',
+		sellerDetails: 'The seller is Example Ltd.',
 		premiumName: 'Plutonium',
-		numbered: 'yes',
-		invoiceNumber: 'B1Q2W3E4-0001',
 		owed: 'open',
 		amountFormatted: '$4.99',
 	},
 	plutonium_gift_applied: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
+		sellerAddress: '1 Example Street, London, United Kingdom',
 		sellerEmail: 'support@fluxer.com',
+		sellerLine: 'Example Ltd, 12345678',
+		sellerDetails: 'The seller is Example Ltd.',
 		method: 'named',
 		brand: '',
 		last4: '',
@@ -222,16 +137,20 @@ const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 		periodEnd: DATE,
 		amountFormatted: '$4.99',
 		taxFormatted: '$0.83',
-		pdf: 'yes',
-		invoiceLinkUntil: DATE,
+		business: 'no',
+		document: 'yes',
+		documentNumber: 'PL-000001',
 		renewal: 'month',
 		renewalFormatted: '$4.99',
 		renewalTax: 'included',
 		consentAt: DATE,
 		withdrawalEndsAt: DATE,
 		invoiceNumber: 'B1Q2W3E4-0001',
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
+		sellerAddress: '1 Example Street, London, United Kingdom',
 		sellerEmail: 'support@fluxer.com',
+		sellerLine: 'Example Ltd, 12345678',
+		sellerDetails: 'The seller is Example Ltd.',
+		giftCount: 1,
 	},
 	plutonium_refund_receipt: {
 		premiumName: 'Plutonium',
@@ -245,8 +164,10 @@ const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 		reference: 'sub_123',
 	},
 	plutonium_renewal_notice: {
-		sellerAddress: 'c/o Embassy House, Östgötagatan 12, 116 25 Stockholm, Sweden',
+		sellerAddress: '1 Example Street, London, United Kingdom',
 		sellerEmail: 'support@fluxer.com',
+		sellerLine: 'Example Ltd, 12345678',
+		sellerDetails: 'The seller is Example Ltd.',
 		method: 'card',
 		brand: 'Visa',
 		last4: '4242',
@@ -272,6 +193,7 @@ const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 		outcome: 'restricted',
 		appeals_email: 'appeals@fluxer.com',
 		target: 'message_community',
+		concern: 'other',
 		reportedAt: DATE,
 		username: 'example',
 		communityName: 'Fluxer HQ',
@@ -280,6 +202,22 @@ const FIXTURE: {[K in EmailTemplateKey]: EmailTemplateVariables[K]} = {
 	self_deletion_scheduled: {deletionDate: DATE},
 	sign_in_code: {minutes: 10},
 	sign_up_code: {minutes: 10},
+	support_resources_dm: {
+		topic: 'suicide_self_harm',
+		reason: 'concern',
+		username: 'example',
+		name: 'Samaritans',
+		phone: '116 123',
+		sms: null,
+		keyword: null,
+		open: 'always',
+		hours: null,
+		first: 'Mon 10:00–12:00',
+		second: 'Tue 14:00–16:00',
+		time: '09:00–23:00',
+		url: 'https://www.samaritans.org',
+		emergency: '999',
+	},
 };
 
 function withReply<K extends EmailTemplateKey>(key: K): EmailTemplateVariables[K] {
@@ -301,6 +239,7 @@ describe('EmailI18n locale files', () => {
 			expect(translated, key).toBeDefined();
 			if (!translated) continue;
 			for (const field of Object.keys(source)) {
+				if ((translated[field] ?? '') === '') continue;
 				expect(extractMessageTemplatePlaceholders(translated[field] ?? ''), `${key}.${field}`).toEqual(
 					extractMessageTemplatePlaceholders(source[field]),
 				);
@@ -309,13 +248,16 @@ describe('EmailI18n locale files', () => {
 	});
 	it.each(LOCALES)('%s keeps every link tag of the source in every template field', (locale) => {
 		const messages: Partial<Record<EmailTemplateKey, EmailTemplate>> = EMAIL_I18N_LOCALE_MESSAGES[locale];
-		const tags = (text: string) => (text.match(/<\/?(mail|settings|dsa|arn)>/g) ?? []).sort();
+		const tags = (text: string) => (text.match(/<\/?(mail|settings|dsa|arn|labs)>/g) ?? []).sort();
 		for (const key of TEMPLATE_KEYS) {
 			const source: EmailTemplate = EMAIL_I18N_MESSAGES[key];
 			for (const [field, text] of Object.entries(source)) {
 				const translated = messages[key]?.[field] ?? '';
+				if (translated === '') continue;
 				expect(tags(translated), `${key}.${field}`).toEqual(tags(text));
-				expect(translated, `${key}.${field}`).not.toMatch(/<(mail|settings|dsa|arn)>[^<]*<(mail|settings|dsa|arn)>/);
+				expect(translated, `${key}.${field}`).not.toMatch(
+					/<(mail|settings|dsa|arn|labs)>[^<]*<(mail|settings|dsa|arn|labs)>/,
+				);
 			}
 		}
 	});

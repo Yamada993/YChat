@@ -19,6 +19,7 @@ import {
 	createInvoicePaymentFailedEvent,
 	createInvoiceUpdatedEvent,
 	createStripeApiHandlers,
+	createSubscriptionDeletedEvent,
 	type StripeApiHandlers,
 	type StripeWebhookEventData,
 } from '@app/api/test/msw/handlers/StripeApiHandlers';
@@ -29,18 +30,18 @@ import {HttpResponse, http} from 'msw';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, test} from 'vitest';
 
 const MOCK_PRICES = {
-	monthlyUsd: 'price_monthly_usd',
-	monthlyEur: 'price_monthly_eur',
-	yearlyUsd: 'price_yearly_usd',
-	yearlyEur: 'price_yearly_eur',
+	monthly_usd: 'price_monthly_usd',
+	monthly_eur: 'price_monthly_eur',
+	yearly_usd: 'price_yearly_usd',
+	yearly_eur: 'price_yearly_eur',
 	visionaryUsd: 'price_visionary_usd',
 	visionaryEur: 'price_visionary_eur',
 	giftVisionaryUsd: 'price_gift_visionary_usd',
 	giftVisionaryEur: 'price_gift_visionary_eur',
-	gift1MonthUsd: 'price_gift_1_month_usd',
-	gift1MonthEur: 'price_gift_1_month_eur',
-	gift1YearUsd: 'price_gift_1_year_usd',
-	gift1YearEur: 'price_gift_1_year_eur',
+	gift_1_month_usd: 'price_gift_1_month_usd',
+	gift_1_month_eur: 'price_gift_1_month_eur',
+	gift_1_year_usd: 'price_gift_1_year_usd',
+	gift_1_year_eur: 'price_gift_1_year_eur',
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -172,7 +173,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const eventData: StripeWebhookEventData = {
@@ -223,7 +224,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const eventData: StripeWebhookEventData = {
@@ -257,7 +258,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const firstEventData: StripeWebhookEventData = {
@@ -306,7 +307,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const eventData: StripeWebhookEventData = {
@@ -387,7 +388,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const userBefore = await createBuilder<{
@@ -431,7 +432,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const eventData: StripeWebhookEventData = {
@@ -474,7 +475,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const eventData: StripeWebhookEventData = {
@@ -514,7 +515,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const {UserRepository} = await import('@app/api/user/repositories/UserRepository');
@@ -578,7 +579,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.yearlyUsd,
+				priceId: MOCK_PRICES.yearly_usd,
 				productType: ProductType.YEARLY_SUBSCRIPTION,
 			});
 			await setSubscriptionUserState({
@@ -618,7 +619,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			await setSubscriptionUserState({
@@ -652,6 +653,49 @@ describe('Stripe Webhook - Invoice Events', () => {
 				expect(me.premium_grace_ends_at).toBe(expectedDeadline);
 			}
 		});
+		test('leaves the user unlinked when the last failure arrives after the subscription was deleted', async () => {
+			const account = await createTestAccount(harness);
+			const subscriptionId = `sub_failed_after_delete_${Date.now()}`;
+			const customerId = 'cus_test_failed_after_delete';
+			const failedPeriodStart = new Date(Math.floor((Date.now() - 10 * DAY_MS) / 1000) * 1000);
+			const failedPeriodEnd = new Date(failedPeriodStart.getTime() + 30 * DAY_MS);
+			await createPaymentRecord({
+				userId: account.userId,
+				subscriptionId,
+				priceId: MOCK_PRICES.monthly_usd,
+				productType: ProductType.MONTHLY_SUBSCRIPTION,
+			});
+			await setSubscriptionUserState({
+				accountUserId: account.userId,
+				subscriptionId,
+				customerId,
+				premiumUntil: failedPeriodStart,
+				premiumWillCancel: true,
+				billingCycle: 'monthly',
+			});
+			stripeHandlers.put.subscription(subscriptionId, {status: 'canceled'});
+			await sendStripeWebhook(
+				harness,
+				createSubscriptionDeletedEvent({subscriptionId, customerId, cancellationReason: 'payment_failed'}),
+			);
+			const {UserRepository} = await import('@app/api/user/repositories/UserRepository');
+			const userRepository = new UserRepository();
+			const userId = createUserID(BigInt(account.userId));
+			const afterDelete = (await userRepository.findUnique(userId))!;
+			expect(afterDelete.stripeSubscriptionId).toBeNull();
+			const eventData = createRenewalFailureEvent({
+				invoiceId: `in_failed_after_delete_${Date.now()}`,
+				customerId,
+				subscriptionId,
+				periodStart: failedPeriodStart,
+				periodEnd: failedPeriodEnd,
+			});
+			eventData.data.object.attempt_count = 4;
+			await sendStripeWebhook(harness, eventData);
+			const afterFailure = (await userRepository.findUnique(userId))!;
+			expect(afterFailure.stripeSubscriptionId).toBeNull();
+			expect(afterFailure.premiumWillCancel).toBe(afterDelete.premiumWillCancel);
+		});
 		test('ignores non-renewal invoice payment failures', async () => {
 			const account = await createTestAccount(harness);
 			const subscriptionId = `sub_failed_update_${Date.now()}`;
@@ -659,7 +703,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const {UserRepository} = await import('@app/api/user/repositories/UserRepository');
@@ -705,7 +749,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			await setSubscriptionUserState({
@@ -759,7 +803,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			await setSubscriptionUserState({
@@ -809,7 +853,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			await setSubscriptionUserState({
@@ -862,7 +906,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			await setSubscriptionUserState({
@@ -902,7 +946,7 @@ describe('Stripe Webhook - Invoice Events', () => {
 			await createPaymentRecord({
 				userId: account.userId,
 				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
+				priceId: MOCK_PRICES.monthly_usd,
 				productType: ProductType.MONTHLY_SUBSCRIPTION,
 			});
 			const eventData = createInvoicePaidEvent({
@@ -1091,89 +1135,6 @@ describe('Stripe Webhook - Invoice Events', () => {
 				.execute();
 			expect(me.premium_type).toBe(UserPremiumTypes.NONE);
 			expect(me.premium_until).toBeNull();
-		});
-	});
-	describe('donation subscription guard', () => {
-		test('does not extend premium for an invoice on a donation subscription', async () => {
-			const account = await createTestAccount(harness);
-			const subscriptionId = 'sub_donation_recurring';
-			await createPaymentRecord({
-				userId: account.userId,
-				subscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
-				productType: ProductType.MONTHLY_SUBSCRIPTION,
-			});
-			const {DonationRepository} = await import('@app/api/donation/DonationRepository');
-			await new DonationRepository().createDonor({
-				email: 'donor-invoice-guard@example.com',
-				stripeCustomerId: 'cus_donation_recurring',
-				stripeSubscriptionId: subscriptionId,
-				subscriptionAmountCents: 1000,
-				subscriptionCurrency: 'usd',
-				subscriptionInterval: 'month',
-				subscriptionCurrentPeriodEnd: null,
-			});
-			const result = await sendStripeWebhook(harness, {
-				type: 'invoice.payment_succeeded',
-				data: {
-					object: {
-						id: 'in_donation_recurring',
-						billing_reason: 'subscription_cycle',
-						customer: 'cus_donation_recurring',
-						parent: {subscription_details: {subscription: subscriptionId}},
-					},
-				},
-			});
-			expect(result.received).toBe(true);
-			const me = await createBuilder<{
-				premium_type: number | null;
-				premium_until: string | null;
-			}>(harness, account.token)
-				.get('/users/@me')
-				.execute();
-			expect(me.premium_type).toBe(UserPremiumTypes.NONE);
-			expect(me.premium_until).toBeNull();
-		});
-		test('still renews when only the donor customer id matches and the subscription id does not', async () => {
-			const account = await createTestAccount(harness);
-			const sharedCustomerId = 'cus_donor_and_subscriber';
-			const premiumSubscriptionId = 'sub_premium_beside_donation';
-			await createPaymentRecord({
-				userId: account.userId,
-				subscriptionId: premiumSubscriptionId,
-				priceId: MOCK_PRICES.monthlyUsd,
-				productType: ProductType.MONTHLY_SUBSCRIPTION,
-			});
-			const {DonationRepository} = await import('@app/api/donation/DonationRepository');
-			await new DonationRepository().createDonor({
-				email: 'donor-and-subscriber@example.com',
-				stripeCustomerId: sharedCustomerId,
-				stripeSubscriptionId: 'sub_donation_beside_premium',
-				subscriptionAmountCents: 1000,
-				subscriptionCurrency: 'usd',
-				subscriptionInterval: 'month',
-				subscriptionCurrentPeriodEnd: null,
-			});
-			const result = await sendStripeWebhook(harness, {
-				type: 'invoice.payment_succeeded',
-				data: {
-					object: {
-						id: 'in_premium_beside_donation',
-						billing_reason: 'subscription_cycle',
-						customer: sharedCustomerId,
-						parent: {subscription_details: {subscription: premiumSubscriptionId}},
-					},
-				},
-			});
-			expect(result.received).toBe(true);
-			const me = await createBuilder<{
-				premium_type: number | null;
-				premium_until: string | null;
-			}>(harness, account.token)
-				.get('/users/@me')
-				.execute();
-			expect(me.premium_type).toBe(UserPremiumTypes.SUBSCRIPTION);
-			expect(me.premium_until).not.toBeNull();
 		});
 	});
 });

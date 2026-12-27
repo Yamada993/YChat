@@ -15,7 +15,9 @@ import type {SoundSettings} from '@app/features/ui/state/Sound';
 import {formatRoundedPercentage} from '@app/features/ui/utils/PercentageFormatting';
 import styles from '@app/features/user/components/modals/tabs/notifications_tab/NotificationsTabSounds.module.css';
 import {MASTER_VOLUME_DESCRIPTOR} from '@app/features/user/components/settings_utils/section_registry/SharedDescriptors';
+import {getFormattingLocale} from '@app/features/user/utils/LocaleUtils';
 import {PER_SOUND_VOLUME_DESCRIPTOR, PREVIEW_SOUND_DESCRIPTOR} from '@app/features/user/utils/UserMessageDescriptors';
+import {isFluxerVoiceSwitchOn} from '@app/features/voice/state/FluxerVoiceSwitch';
 import {msg} from '@lingui/core/macro';
 import {Trans, useLingui} from '@lingui/react/macro';
 import {CaretDownIcon, SpeakerHighIcon, SpeakerXIcon, TrashIcon, UploadIcon} from '@phosphor-icons/react';
@@ -112,11 +114,17 @@ interface SoundsProps {
 }
 
 const DEFAULT_MASTER = 100;
+const FLUXER_VOICE_SOUND_TYPES: ReadonlySet<SoundType> = new Set<SoundType>([
+	SoundTypes.OutgoingRing,
+	SoundTypes.PttActivate,
+	SoundTypes.PttDeactivate,
+]);
 const COMMON_SOUND_TYPES = new Set<SoundType>([
 	SoundTypes.Message,
 	SoundTypes.DirectMessage,
 	SoundTypes.SameChannelMessage,
 	SoundTypes.IncomingRing,
+	SoundTypes.OutgoingRing,
 	SoundTypes.Mute,
 	SoundTypes.Unmute,
 	SoundTypes.Deaf,
@@ -145,7 +153,7 @@ export const Sounds: React.FC<SoundsProps> = observer(
 	}) => {
 		const {i18n} = useLingui();
 		const formatPercentage = useCallback(
-			(value: number) => formatRoundedPercentage(i18n.locale, value),
+			(value: number) => formatRoundedPercentage(getFormattingLocale(), value),
 			[i18n, i18n.locale],
 		);
 		const masterVolume = soundSettings.masterVolume ?? DEFAULT_MASTER;
@@ -158,9 +166,10 @@ export const Sounds: React.FC<SoundsProps> = observer(
 		const [allSoundsExpanded, setAllSoundsExpanded] = useState(false);
 		const previousHadOverridesRef = useRef(hasAnyOverride);
 		const additionalSoundsId = useId();
-		const soundEntries = Object.entries(soundTypeLabels).map(
-			([soundType, label]) => [soundType as SoundType, label] as const,
-		);
+		const fluxerVoiceSounds = isFluxerVoiceSwitchOn();
+		const soundEntries = Object.entries(soundTypeLabels)
+			.map(([soundType, label]) => [soundType as SoundType, label] as const)
+			.filter(([soundType]) => fluxerVoiceSounds || !FLUXER_VOICE_SOUND_TYPES.has(soundType));
 		const commonSoundEntries = soundEntries.filter(([soundType]) => COMMON_SOUND_TYPES.has(soundType));
 		const additionalSoundEntries = soundEntries.filter(([soundType]) => !COMMON_SOUND_TYPES.has(soundType));
 		const hasAdditionalSounds = additionalSoundEntries.length > 0;
@@ -281,7 +290,7 @@ export const Sounds: React.FC<SoundsProps> = observer(
 					/>
 					<div className={styles.hint} data-flx="user.notifications-tab.sounds.hint">
 						{i18n._(CLICK_THE_UPLOAD_ICON_NEXT_TO_ANY_SOUND_DESCRIPTOR, {
-							customSoundMaxSizeLabel: formatFileSize(i18n.locale, CUSTOM_SOUND_MAX_SIZE_BYTES),
+							customSoundMaxSizeLabel: formatFileSize(getFormattingLocale(), CUSTOM_SOUND_MAX_SIZE_BYTES),
 						})}
 					</div>
 					<div

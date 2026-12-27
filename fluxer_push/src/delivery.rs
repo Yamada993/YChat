@@ -2,8 +2,8 @@
 
 use crate::dedupe::{Claim, DoneJobs, JobKey, Seen};
 use crate::job::{
-    self, ClearJob, JobError, MessageJob, QUEUE_GROUP, RingJob, SUBJECT_CLEAR, SUBJECT_MESSAGE,
-    SUBJECT_RING,
+    self, ClearJob, JobError, MessageJob, QUEUE_GROUP, RingCancelJob, RingJob, SUBJECT_CLEAR,
+    SUBJECT_MESSAGE, SUBJECT_RING, SUBJECT_RING_CANCEL,
 };
 use crate::metrics::{JobKind, JobRejection, Provider, elapsed_ms};
 use crate::payload;
@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, TryAcquireError, watch};
 use tokio::task::JoinSet;
-use tracing::{error, info, warn};
+use tracing::{Instrument as _, error, info, warn};
 
 const JOB_REPLY_DEADLINE: Duration = Duration::from_secs(90);
 const RING_JOB_DEADLINE: Duration = Duration::from_secs(10);
@@ -38,6 +38,7 @@ enum Job {
     Message(Box<MessageJob>),
     Clear(ClearJob),
     Ring(RingJob),
+    RingCancel(RingCancelJob),
 }
 
 impl Job {
@@ -46,6 +47,7 @@ impl Job {
             Self::Message(_) => JobKind::Message,
             Self::Clear(_) => JobKind::Clear,
             Self::Ring(_) => JobKind::Ring,
+            Self::RingCancel(_) => JobKind::RingCancel,
         }
     }
 }
@@ -55,6 +57,7 @@ enum Audience {
     Standard,
     Thread,
     Ring,
+    RingCancel,
 }
 
 impl Audience {
@@ -63,6 +66,9 @@ impl Audience {
             Self::Standard => subscription.platform() != Some(Platform::IosApnsVoip),
             Self::Thread => Self::Standard.admits(subscription) && subscription.thread_channels,
             Self::Ring => Self::rings(subscription),
+            Self::RingCancel => {
+                Self::rings(subscription) && subscription.platform() != Some(Platform::IosApnsVoip)
+            }
         }
     }
 
@@ -116,6 +122,14 @@ fn claim_recipients(done: &DoneJobs, job: Job) -> Claimed {
             let (claims, recipients_running) = claim_one(done, JobKey::of_ring(&job));
             Claimed {
                 job: Job::Ring(job),
+                claims,
+                recipients_running,
+            }
+        }
+        Job::RingCancel(job) => {
+            let (claims, recipients_running) = claim_one(done, JobKey::of_ring_cancel(&job));
+            Claimed {
+                job: Job::RingCancel(job),
                 claims,
                 recipients_running,
             }
@@ -177,7 +191,22 @@ pub async fn run_job_subscribers<T: Transport>(transport: T, state: Arc<AppState
             done.clone(),
             JobKind::Clear,
         ),
-        run_subject(transport, state, admission, sends, done, JobKind::Ring),
+        run_subject(
+            transport.clone(),
+            Arc::clone(&state),
+            Arc::clone(&admission),
+            Arc::clone(&sends),
+            done.clone(),
+            JobKind::Ring,
+        ),
+        run_subject(
+            transport,
+            state,
+            admission,
+            sends,
+            done,
+            JobKind::RingCancel
+        ),
     );
 }
 
@@ -279,16 +308,19 @@ async fn run_subject<T: Transport>(
             let job_state = Arc::clone(&state);
             let job_sends = Arc::clone(&sends);
             let job_transport = transport.clone();
-            running.spawn(async move {
-                let _permit = permit;
-                let result = run_job(&job_state, &job_sends, job).await;
-                if matches!(result, Answer::Done) {
-                    for claim in claims {
-                        claim.done();
+            running.spawn(
+                async move {
+                    let _permit = permit;
+                    let result = run_job(&job_state, &job_sends, job).await;
+                    if matches!(result, Answer::Done) {
+                        for claim in claims {
+                            claim.done();
+                        }
                     }
+                    answer(&job_transport, reply_to, result).await;
                 }
-                answer(&job_transport, reply_to, result).await;
-            });
+                .in_current_span(),
+            );
         }
     }
 
@@ -318,6 +350,7 @@ async fn run_job(state: &AppState, sends: &Semaphore, job: Job) -> Answer {
             Job::Message(job) => run_message_job(state, sends, *job).await,
             Job::Clear(job) => run_clear_job(state, sends, job).await,
             Job::Ring(job) => run_ring_job(state, sends, job).await,
+            Job::RingCancel(job) => run_ring_cancel_job(state, sends, job).await,
         }
     };
     match tokio::time::timeout(JOB_REPLY_DEADLINE, work).await {
@@ -353,7 +386,8 @@ async fn run_message_job(
 ) -> anyhow::Result<()> {
     let started_ms = now_ms();
     let deadline = Instant::now() + RETRY_DEADLINE;
-    let (badges, subscriptions) = lookup_recipients(&state.rpc, &job.user_ids, deadline).await?;
+    let (badges, subscriptions) =
+        lookup_recipients(&state.rpc, &job.user_ids, job.age_restricted, deadline).await?;
     state.metrics.record_recipients(job.user_ids.len() as u64);
 
     let envelopes = job
@@ -404,7 +438,7 @@ async fn run_clear_job(state: &AppState, sends: &Semaphore, job: ClearJob) -> an
     let started_ms = now_ms();
     let deadline = Instant::now() + RETRY_DEADLINE;
     let user_ids = std::slice::from_ref(&job.user_id);
-    let (badges, subscriptions) = lookup_recipients(&state.rpc, user_ids, deadline).await?;
+    let (badges, subscriptions) = lookup_recipients(&state.rpc, user_ids, false, deadline).await?;
     state.metrics.record_recipients(1);
 
     let envelope = payload::web_push_clear(&job, badge_of(&badges, &job.user_id));
@@ -458,7 +492,7 @@ async fn run_ring_job(state: &AppState, sends: &Semaphore, job: RingJob) -> anyh
 
     let deadline = Instant::now() + RING_JOB_DEADLINE;
     let user_ids = std::slice::from_ref(&job.user_id);
-    let subscriptions = lookup(deadline, || state.rpc.push_subscriptions(user_ids)).await?;
+    let subscriptions = lookup(deadline, || state.rpc.push_subscriptions(user_ids, false)).await?;
     state.metrics.record_recipients(1);
 
     let envelopes = vec![(job.user_id.as_str(), payload::web_push_call_ring(&job))];
@@ -491,12 +525,60 @@ async fn run_ring_job(state: &AppState, sends: &Semaphore, job: RingJob) -> anyh
     Ok(())
 }
 
+async fn run_ring_cancel_job(
+    state: &AppState,
+    sends: &Semaphore,
+    job: RingCancelJob,
+) -> anyhow::Result<()> {
+    let started_ms = now_ms();
+    let deadline = Instant::now() + RING_JOB_DEADLINE;
+    let user_ids = std::slice::from_ref(&job.user_id);
+    let subscriptions = lookup(deadline, || state.rpc.push_subscriptions(user_ids, false)).await?;
+    state.metrics.record_recipients(1);
+
+    let envelopes = vec![(
+        job.user_id.as_str(),
+        payload::web_push_call_ring_cancel(&job),
+    )];
+    let summary = deliver(
+        state,
+        sends,
+        &subscriptions,
+        envelopes,
+        deadline,
+        Audience::RingCancel,
+    )
+    .await;
+    let duration_ms = elapsed_ms(started_ms);
+
+    info!(
+        kind = JobKind::RingCancel.label(),
+        user_id = %job.user_id,
+        channel_id = %job.channel_id,
+        message_id = %job.message_id,
+        recipients = 1,
+        subscriptions = summary.subscriptions,
+        accepted = summary.accepted,
+        deleted = summary.deleted,
+        duration_ms,
+        "push job"
+    );
+    state
+        .metrics
+        .record_job_completed(JobKind::RingCancel, duration_ms);
+    Ok(())
+}
+
 async fn lookup_recipients(
     rpc: &RpcClient,
     user_ids: &[String],
+    age_restricted: bool,
     deadline: Instant,
 ) -> Result<(HashMap<String, u32>, HashMap<String, Vec<Subscription>>), RpcError> {
-    let subscriptions = lookup(deadline, || rpc.push_subscriptions(user_ids)).await?;
+    let subscriptions = lookup(deadline, || {
+        rpc.push_subscriptions(user_ids, age_restricted)
+    })
+    .await?;
     let subscribed_ids: Vec<String> = user_ids
         .iter()
         .filter(|user_id| subscribed(&subscriptions, user_id))
@@ -652,6 +734,7 @@ fn decode(kind: JobKind, payload: &[u8]) -> Result<Job, JobError> {
         JobKind::Message => job::decode_message(payload).map(Box::new).map(Job::Message),
         JobKind::Clear => job::decode_clear(payload).map(Job::Clear),
         JobKind::Ring => job::decode_ring(payload).map(Job::Ring),
+        JobKind::RingCancel => job::decode_ring_cancel(payload).map(Job::RingCancel),
     }
 }
 
@@ -660,6 +743,7 @@ fn subject_of(kind: JobKind) -> &'static str {
         JobKind::Message => SUBJECT_MESSAGE,
         JobKind::Clear => SUBJECT_CLEAR,
         JobKind::Ring => SUBJECT_RING,
+        JobKind::RingCancel => SUBJECT_RING_CANCEL,
     }
 }
 

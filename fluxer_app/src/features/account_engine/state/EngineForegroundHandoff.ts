@@ -35,6 +35,7 @@ interface EngineHandoffEngine {
 
 interface EngineHandoffForeground {
 	readonly foregroundAccountKey: string | null;
+	stageVoiceStates: boolean;
 	beginForegroundDemotionHandover(accountKey: string): boolean;
 	finishForegroundDemotionHandover(accountKey: string): Promise<GatewayHandoffSeed | null>;
 	rollbackForegroundDemotionHandover(accountKey: string): Promise<void>;
@@ -173,7 +174,12 @@ export class EngineForegroundHandoff {
 				capture !== null &&
 				capture.cursor.sessionId === seed.sessionId &&
 				account?.gatewayEndpoint != null
-					? {sessionId: seed.sessionId, sequence: seed.sequence, gatewayUrl: account.gatewayEndpoint}
+					? {
+							sessionId: seed.sessionId,
+							sequence: seed.sequence,
+							gatewayUrl: account.gatewayEndpoint,
+							stageVoiceStates: foreground.stageVoiceStates,
+						}
 					: null;
 			const demotion: AccountEngineDemotion = {
 				accountKey,
@@ -199,7 +205,7 @@ export class EngineForegroundHandoff {
 		}
 	}
 
-	async bootForeground(accountKey: string): Promise<ForegroundPromotionMode> {
+	async bootForeground(accountKey: string, options: {storesRestored: boolean}): Promise<ForegroundPromotionMode> {
 		if (!this.host.engine.available) {
 			return 'cold';
 		}
@@ -211,7 +217,7 @@ export class EngineForegroundHandoff {
 			}
 			return 'cold';
 		}
-		if (!this.canBoot(accountKey)) {
+		if (!this.canBoot(accountKey, options.storesRestored)) {
 			return 'cold';
 		}
 		const request = this.requestPromotion(accountKey);
@@ -221,8 +227,12 @@ export class EngineForegroundHandoff {
 			void request.then((late) => this.settleAbandonedBoot(accountKey, late));
 			return 'cold';
 		}
-		if (!this.canBoot(accountKey)) {
+		if (!this.canBoot(accountKey, options.storesRestored)) {
 			this.settleAbandonedBoot(accountKey, promotion);
+			return 'cold';
+		}
+		if (options.storesRestored) {
+			this.settleCold(accountKey, promotion);
 			return 'cold';
 		}
 		return await this.adoptAndSettle(accountKey, promotion, true);
@@ -238,11 +248,11 @@ export class EngineForegroundHandoff {
 		}
 	}
 
-	private canBoot(accountKey: string): boolean {
+	private canBoot(accountKey: string, storesRestored: boolean): boolean {
 		return (
 			this.active === null &&
 			this.host.isCurrentAccount(accountKey) &&
-			this.host.foreground.foregroundAccountKey === null
+			(storesRestored || this.host.foreground.foregroundAccountKey === null)
 		);
 	}
 
@@ -295,11 +305,13 @@ export class EngineForegroundHandoff {
 		if (session === null || session.sessionId !== capture.cursor.sessionId) {
 			return 'hydrated';
 		}
+		this.host.foreground.stageVoiceStates = session.stageVoiceStates === true;
 		const started = await this.host.foreground.startResumedSession(accountKey, {
 			sessionId: session.sessionId,
 			sequence: session.sequence,
 		});
 		if (!started) {
+			this.host.foreground.stageVoiceStates = false;
 			return 'hydrated';
 		}
 		this.awaitingLive.add(accountKey);

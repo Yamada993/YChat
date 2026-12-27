@@ -5,8 +5,11 @@ package checks
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
+
+	"github.com/fluxerapp/fluxer/fluxer_rexctl/internal/settings"
 )
 
 const (
@@ -24,7 +27,7 @@ type clientIPUser struct {
 }
 
 func runClientIP(ctx context.Context, e *Env) Result {
-	if e.Admin == nil || !e.running(ctx, "api") {
+	if e.Admin == nil || overlayDomain(e.Domain) || !e.running(ctx, "api") {
 		return skip("")
 	}
 	var resp struct {
@@ -37,12 +40,15 @@ func runClientIP(ctx context.Context, e *Env) Result {
 	if n < clientIPMinimum {
 		return skip("")
 	}
-	if ip == "" {
+	if ip == "" || !e.ownAddress(ctx, ip) {
 		return pass("People who use your instance show their own IP addresses.")
 	}
 	fix := "Turn on IPv6 for Docker on this machine, then run rexctl restart."
-	if e.mode() != modeBundled {
+	switch {
+	case e.mode() != modeBundled:
 		fix = "Make your proxy set the X-Forwarded-For header, then run rexctl doctor."
+	case e.Native:
+		fix = "If a proxy or tunnel forwards traffic to this machine, run rexctl proxy on to tell rexctl about it."
 	}
 	return warn(fmt.Sprintf("Everyone who used your instance this week has the IP address %s.", ip), fix)
 }
@@ -67,4 +73,36 @@ func sharedIP(users []clientIPUser, now time.Time) (string, int) {
 		}
 	}
 	return ips[0], len(ips)
+}
+
+func (e *Env) ownAddress(ctx context.Context, ip string) bool {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	if parsed.IsLoopback() || parsed.IsPrivate() || parsed.IsLinkLocalUnicast() || parsed.IsUnspecified() {
+		return true
+	}
+	if public, err := e.publicAddress(ctx); err == nil && parsed.Equal(net.ParseIP(public)) {
+		return true
+	}
+	if ifaces, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range ifaces {
+			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(parsed) {
+				return true
+			}
+		}
+	}
+	if privateDomain(e.Domain) {
+		return false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, _ := net.DefaultResolver.LookupIPAddr(lookupCtx, settings.BareHost(e.Domain))
+	for _, a := range addrs {
+		if a.IP.Equal(parsed) {
+			return true
+		}
+	}
+	return false
 }

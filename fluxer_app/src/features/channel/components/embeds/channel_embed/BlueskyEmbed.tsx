@@ -6,10 +6,12 @@ import {
 	buildGalleryAttachments,
 	calculateMediaDimensions,
 	collectGalleryImages,
+	EMBED_LEFT_BORDER_WIDTH,
 	EMBED_MEDIA_CHROME_WIDTH,
 	type EmbedProps,
 	getBorderColor,
 	isValidMedia,
+	useFreshGalleryImages,
 } from '@app/features/channel/components/embeds/channel_embed/ChannelEmbedShared';
 import {EmbedMediaRenderer} from '@app/features/channel/components/embeds/channel_embed/EmbedMediaRenderer';
 import {
@@ -24,6 +26,7 @@ import {
 	calculateBlueskyOuterMaxWidth,
 	formatResponsiveEmbedWidth,
 } from '@app/features/channel/components/embeds/EmbedRenderUtils';
+import {remFromPx} from '@app/features/theme/layout/RemFromPx';
 import markupStyles from '@app/features/theme/styles/Markup.module.css';
 import {MessageEmbedTypes} from '@fluxer/constants/src/ChannelConstants';
 import type {EmbedField, EmbedMedia} from '@fluxer/schema/src/domains/message/EmbedSchemas';
@@ -117,9 +120,10 @@ export const BlueskyEmbed: FC<BlueskyEmbedProps> = observer(
 		const hasImage = isValidMedia(embed.image);
 		const hasThumbnail = isValidMedia(embed.thumbnail);
 		const hasAnyMedia = hasVideo || hasImage || hasThumbnail;
-		const galleryImages = useMemo<Array<Required<EmbedMedia>>>(() => {
+		const rawGalleryImages = useMemo<Array<Required<EmbedMedia>>>(() => {
 			return collectGalleryImages({embed, embedIndex, embedList});
 		}, [embed, embedIndex, embedList]);
+		const galleryImages = useFreshGalleryImages(rawGalleryImages);
 		const showGallery = galleryImages.length > 1 || (!hasAnyMedia && galleryImages.length > 0);
 		const galleryAttachments = useMemo(
 			() => (showGallery ? buildGalleryAttachments(galleryImages, embed, embedIndex) : undefined),
@@ -191,7 +195,7 @@ export const BlueskyEmbed: FC<BlueskyEmbedProps> = observer(
 					...(isNested
 						? {maxWidth: '100%', width: '100%'}
 						: {
-								borderLeft: `4px solid ${getBorderColor(embed.color)}`,
+								borderInlineStart: `${remFromPx(EMBED_LEFT_BORDER_WIDTH)} solid ${getBorderColor(embed.color)}`,
 								maxWidth: formatResponsiveEmbedWidth(blueskyOuterMaxWidth),
 							}),
 				}}
@@ -202,10 +206,14 @@ export const BlueskyEmbed: FC<BlueskyEmbedProps> = observer(
 						<div className={styles.embedContent} data-flx="channel.embeds.embed.bluesky-embed.embed-content">
 							<EmbedProvider
 								provider={embed.provider}
+								messageId={message.id}
+								channelId={message.channelId}
 								data-flx="channel.embeds.channel-embed.bluesky-embed.embed-provider"
 							/>
 							<EmbedAuthorComponent
 								author={embed.author}
+								messageId={message.id}
+								channelId={message.channelId}
 								data-flx="channel.embeds.channel-embed.bluesky-embed.embed-author-component"
 							/>
 							{!isNested && (
@@ -264,6 +272,8 @@ export const BlueskyEmbed: FC<BlueskyEmbedProps> = observer(
 								<EmbedFooterComponent
 									footer={embed.footer}
 									timestamp={embed.timestamp ? new Date(embed.timestamp) : undefined}
+									messageId={message.id}
+									channelId={message.channelId}
 									data-flx="channel.embeds.channel-embed.bluesky-embed.embed-footer-component"
 								/>
 							)}

@@ -4,6 +4,7 @@ import {ensureNativePermission} from '@app/features/permissions/system/utils/Nat
 import {Platform} from '@app/features/platform/types/Platform';
 import {Logger} from '@app/features/platform/utils/AppLogger';
 import {getNativePlatformSync, isDesktop} from '@app/features/ui/utils/NativeUtils';
+import {isFluxerVoiceSwitchOn} from '@app/features/voice/state/FluxerVoiceSwitch';
 import type {VoiceEngineV2AudioDeviceRole} from '@fluxer/voice_engine_v2/src/protocol/types';
 
 const logger = new Logger('VoiceDeviceManager');
@@ -33,6 +34,32 @@ type VoiceMediaPermissionIntent = 'confirm' | 'request';
 const VOICE_MEDIA_PERMISSION_TYPES: ReadonlyArray<VoiceMediaPermissionType> = ['audio', 'video'];
 const VOICE_MEDIA_PERMISSION_INTENTS: ReadonlyArray<VoiceMediaPermissionIntent> = ['confirm', 'request'];
 const MAX_ENUMERATION_CHAIN_PASSES = 1 + VOICE_MEDIA_PERMISSION_TYPES.length * VOICE_MEDIA_PERMISSION_INTENTS.length;
+const MAX_DEVICE_CHANGE_PASSES_PER_CHAIN = 2;
+
+const ENUMERATE_DEVICES_TIMEOUT_MS = 5000;
+
+class EnumerateDevicesTimeoutError extends Error {
+	constructor() {
+		super(`navigator.mediaDevices.enumerateDevices() did not settle within ${ENUMERATE_DEVICES_TIMEOUT_MS}ms`);
+		this.name = 'EnumerateDevicesTimeoutError';
+	}
+}
+
+function enumerateMediaDevices(): Promise<Array<MediaDeviceInfo>> {
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(new EnumerateDevicesTimeoutError()), ENUMERATE_DEVICES_TIMEOUT_MS);
+		navigator.mediaDevices.enumerateDevices().then(
+			(devices) => {
+				clearTimeout(timer);
+				resolve(devices);
+			},
+			(error: unknown) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+		);
+	});
+}
 
 export interface EnsureVoiceDevicesOptions {
 	requestPermissions?: boolean;
@@ -90,6 +117,7 @@ export interface VoiceAudioDeviceMetadata {
 type VoiceMediaDeviceInfo = MediaDeviceInfo & {
 	isDefault?: boolean;
 	fluxerVoiceAudioDevice?: VoiceAudioDeviceMetadata;
+	inputChannelCount?: number;
 };
 
 interface NormalizedAudioDeviceLabel {
@@ -108,6 +136,7 @@ interface AudioDeviceShapeInput {
 	role?: VoiceEngineV2AudioDeviceRole;
 	endpointLabel?: string;
 	isDefaultRoute?: boolean;
+	channelCount?: number;
 }
 
 interface ShapeAudioDevicesOptions {
@@ -297,11 +326,30 @@ function createAudioDeviceInfo(
 	if (metadata) {
 		shaped.fluxerVoiceAudioDevice = metadata;
 	}
+	if (device.channelCount !== undefined) {
+		shaped.inputChannelCount = device.channelCount;
+	}
 	return shaped;
 }
 
 export function getVoiceAudioDeviceMetadata(device: MediaDeviceInfo): VoiceAudioDeviceMetadata | null {
 	return (device as VoiceMediaDeviceInfo).fluxerVoiceAudioDevice ?? null;
+}
+
+export function getVoiceInputChannelCount(device: MediaDeviceInfo | null): number | null {
+	return (device as VoiceMediaDeviceInfo | null)?.inputChannelCount ?? null;
+}
+
+function browserInputChannelCount(device: MediaDeviceInfo): number | undefined {
+	if (device.kind !== 'audioinput') return undefined;
+	const capabilities = device as Partial<InputDeviceInfo>;
+	let max: number | undefined;
+	try {
+		max = capabilities.getCapabilities?.().channelCount?.max;
+	} catch {
+		return undefined;
+	}
+	return max !== undefined && Number.isSafeInteger(max) && max > 0 ? max : undefined;
 }
 
 function createVideoDeviceInfo(deviceId: string, groupId: string, label: string): MediaDeviceInfo {
@@ -366,6 +414,7 @@ function shapeAudioDevices(
 				role: 'default',
 				endpointLabel: defaultEndpoint.label.endpointLabel,
 				isDefaultRoute: true,
+				channelCount: defaultEndpoint.device.channelCount,
 			};
 			normalizedDevices = [
 				{
@@ -415,6 +464,7 @@ function shapeBrowserAudioDevices(devices: ReadonlyArray<MediaDeviceInfo>): Arra
 			label: device.label,
 			isDefault: (device as VoiceMediaDeviceInfo).isDefault === true,
 			isDefaultRoute: device.deviceId === 'default',
+			channelCount: browserInputChannelCount(device),
 		})),
 		{synthesizeDefaultRoute: true},
 	);
@@ -435,6 +485,7 @@ class VoiceDeviceManager {
 	private scheduledEnumerationPermissionIntents = new Map<VoiceMediaPermissionType, VoiceMediaPermissionIntent>();
 	private enumerationChainPermissionIntents = new Map<VoiceMediaPermissionType, VoiceMediaPermissionIntent>();
 	private hasEnumeratedDevices = false;
+	private deviceListChangedDuringEnumeration = false;
 
 	constructor() {
 		if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
@@ -533,6 +584,7 @@ class VoiceDeviceManager {
 			this.enumerationChainPromise = null;
 			this.scheduledEnumerationPermissionIntents.clear();
 			this.enumerationChainPermissionIntents.clear();
+			if (this.deviceListChangedDuringEnumeration && isFluxerVoiceSwitchOn()) this.handleDeviceChange();
 		});
 		this.enumerationChainPromise = pendingPromise;
 		return pendingPromise;
@@ -542,17 +594,30 @@ class VoiceDeviceManager {
 		initialPermissionIntents: ReadonlyMap<VoiceMediaPermissionType, VoiceMediaPermissionIntent>,
 	): Promise<VoiceDeviceState> {
 		let permissionIntents = initialPermissionIntents;
-		let state = this.state;
-		for (let pass = 0; pass < MAX_ENUMERATION_CHAIN_PASSES; pass += 1) {
-			state = await this.enumerateDevices(permissionIntents);
-			if (this.scheduledEnumerationPermissionIntents.size === 0) return state;
-			permissionIntents = new Map(this.scheduledEnumerationPermissionIntents);
-			this.scheduledEnumerationPermissionIntents.clear();
+		let permissionPasses = 0;
+		let deviceChangePasses = 0;
+		for (;;) {
+			this.deviceListChangedDuringEnumeration = false;
+			const state = await this.enumerateDevices(permissionIntents);
+			if (this.scheduledEnumerationPermissionIntents.size > 0) {
+				permissionPasses += 1;
+				if (permissionPasses >= MAX_ENUMERATION_CHAIN_PASSES) {
+					throw new Error(`Voice device enumeration exceeded ${MAX_ENUMERATION_CHAIN_PASSES} bounded passes`);
+				}
+				permissionIntents = new Map(this.scheduledEnumerationPermissionIntents);
+				this.scheduledEnumerationPermissionIntents.clear();
+				continue;
+			}
+			if (
+				!isFluxerVoiceSwitchOn() ||
+				!this.deviceListChangedDuringEnumeration ||
+				deviceChangePasses >= MAX_DEVICE_CHANGE_PASSES_PER_CHAIN
+			) {
+				return state;
+			}
+			deviceChangePasses += 1;
+			permissionIntents = new Map();
 		}
-		if (this.scheduledEnumerationPermissionIntents.size > 0) {
-			throw new Error(`Voice device enumeration exceeded ${MAX_ENUMERATION_CHAIN_PASSES} bounded passes`);
-		}
-		return state;
 	}
 
 	private async enumerateDevices(
@@ -576,7 +641,7 @@ class VoiceDeviceManager {
 		const permissionStatus = {...this.state.permissionStatus};
 		try {
 			logger.debug('Calling navigator.mediaDevices.enumerateDevices()');
-			let devices = await navigator.mediaDevices.enumerateDevices();
+			let devices = await enumerateMediaDevices();
 			logger.debug('Initial enumeration result', {
 				deviceCount: devices.length,
 				devices: devices.map((d) => ({
@@ -617,7 +682,7 @@ class VoiceDeviceManager {
 				}
 				if (nativeResults.some(({result}) => result === 'granted')) {
 					try {
-						devices = await navigator.mediaDevices.enumerateDevices();
+						devices = await enumerateMediaDevices();
 					} catch (error) {
 						logger.warn('Device re-enumeration after native permission grant failed', {error});
 					}
@@ -640,7 +705,7 @@ class VoiceDeviceManager {
 							logger.debug('iOS PWA: microphone permission already granted via Permissions API, skipping getUserMedia');
 							permissionStatus.audio = 'granted';
 							try {
-								devices = await navigator.mediaDevices.enumerateDevices();
+								devices = await enumerateMediaDevices();
 								skipGetUserMedia = devices.some((device) => device.kind === 'audioinput' && device.label !== '');
 							} catch (error) {
 								logger.warn('iOS PWA device re-enumeration after permission grant failed', {error});
@@ -667,7 +732,7 @@ class VoiceDeviceManager {
 						}
 						logger.debug('Re-enumerating devices after permission grant');
 						try {
-							devices = await navigator.mediaDevices.enumerateDevices();
+							devices = await enumerateMediaDevices();
 							logger.debug('Re-enumeration result', {
 								deviceCount: devices.length,
 								devices: devices.map((d) => ({
@@ -742,6 +807,7 @@ class VoiceDeviceManager {
 
 	private handleDeviceChange = () => {
 		this.hasEnumeratedDevices = false;
+		this.deviceListChangedDuringEnumeration = this.enumerationChainPromise !== null;
 		void this.ensureDevices({requestPermissions: false}).catch((error) => {
 			logger.warn('Voice device refresh after device change failed', {error});
 		});

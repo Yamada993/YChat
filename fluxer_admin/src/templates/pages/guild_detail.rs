@@ -12,7 +12,11 @@ use crate::{
             media::{guild_icon_url, initials},
         },
         layout::admin_layout,
-        pages::guild_detail_tabs,
+        pages::{
+            guild_detail_tabs,
+            voice_ops::{OpsLinkTarget, voice_operations_link},
+            voice_qos::{QosLinkTarget, voice_quality_links},
+        },
     },
 };
 use maud::{Markup, PreEscaped, html};
@@ -43,17 +47,19 @@ pub fn guild_detail_with_tab(
     tab_body: Option<Markup>,
     is_htmx: bool,
     username_sign_in: bool,
+    load_failed: bool,
 ) -> Markup {
     let content = match guild {
         Some(guild) => {
             render_guild_detail(config, auth, guild, active_tab, tab_body, username_sign_in)
         }
+        None if load_failed => load_failed_state(guild_id),
         None => not_found_state("Guild", guild_id, None, None),
     };
-    let title = if guild.is_some() {
-        "Guild Details"
-    } else {
-        "Guild Not Found"
+    let title = match (guild.is_some(), load_failed) {
+        (true, _) => "Guild Details",
+        (false, true) => "Guild Failed to Load",
+        (false, false) => "Guild Not Found",
     };
     if is_htmx {
         content
@@ -75,9 +81,13 @@ pub fn simple_tab_content(
         "overview" => {
             guild_detail_tabs::overview::overview_tab(config, guild, csrf_token, admin_acls)
         }
-        "features" => {
-            guild_detail_tabs::features::features_tab(config, &guild_info, csrf_token, admin_acls)
-        }
+        "features" => guild_detail_tabs::features::features_tab(
+            config,
+            guild,
+            csrf_token,
+            admin_acls,
+            &guild_detail_tabs::features::FluxerVoiceFeatureContext::default(),
+        ),
         "settings" => guild_detail_tabs::settings::settings_tab(
             config,
             guild,
@@ -152,6 +162,8 @@ fn render_guild_detail(
                 "Back to Guilds"
             }
             (render_guild_header(config, guild))
+            (voice_quality_links(config, admin_acls, QosLinkTarget::Guild(&guild.id)))
+                (voice_operations_link(config, admin_acls, OpsLinkTarget::Guild(&guild.id)))
             div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6" {
                 (detail_tabs(&tabs, "Guild sections", "guild-tab-content"))
                 div id="guild-tab-content" class="flex flex-1 flex-col gap-6 items-stretch min-w-0" {
@@ -227,5 +239,17 @@ fn guild_tab_visible(_config: &AdminConfig, tab_id: &str, admin_acls: &[String])
             &[acl::ARCHIVE_VIEW_ALL, acl::ARCHIVE_TRIGGER_GUILD],
         ),
         _ => false,
+    }
+}
+
+fn load_failed_state(guild_id: &str) -> Markup {
+    html! {
+        div class="flex flex-col items-center justify-center py-16 text-center" {
+            h2 class="text-xl font-semibold text-neutral-900 mb-2" { "Guild Failed to Load" }
+            p class="text-neutral-500 text-sm mb-4" {
+                "The admin couldn't load guild " (guild_id) ". The admin logs have the error."
+            }
+            a href="javascript:history.back()" class="text-sm text-blue-600 hover:text-blue-800 hover:underline" { "Go back" }
+        }
     }
 }

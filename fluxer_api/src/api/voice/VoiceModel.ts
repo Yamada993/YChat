@@ -16,10 +16,13 @@ export interface VoiceRegionRecord {
 	latitude: number;
 	longitude: number;
 	isDefault: boolean;
+	hidden: boolean;
 	restrictions: VoiceRestriction;
 	createdAt: Date | null;
 	updatedAt: Date | null;
 }
+
+export type VoiceServerBackend = 'livekit' | 'fluxer_voice';
 
 export interface VoiceServerRecord {
 	regionId: string;
@@ -39,6 +42,8 @@ export interface VoiceServerRecord {
 	pinnedSoftLimit: boolean;
 	publicIpv4: string | null;
 	publicIpv6: string | null;
+	backend: VoiceServerBackend;
+	mediaOrigin: string | null;
 	createdAt: Date | null;
 	updatedAt: Date | null;
 }
@@ -54,6 +59,7 @@ export interface VoiceRegionMetadata {
 	latitude: number;
 	longitude: number;
 	isDefault: boolean;
+	hidden: boolean;
 	vipOnly: boolean;
 	requiredGuildFeatures: Array<string>;
 }

@@ -43,6 +43,11 @@ export const VOICE_MUTED_BY_MODERATORS_DESCRIPTOR = msg({
 	comment:
 		'Voice chat status label. A moderator muted the user in this community, so they cannot speak but can still hear others.',
 });
+export const VOICE_MUTED_FOR_YOU_DESCRIPTOR = msg({
+	message: 'Muted for you',
+	comment:
+		'Voice chat status label. The current user muted this person only on their own device, so others in the call still hear them.',
+});
 export const VOICE_NO_SPEAK_PERMISSION_DESCRIPTOR = msg({
 	message: "You can't speak in this channel",
 	comment: 'Voice control tooltip shown when channel permissions prevent the current user from speaking.',
@@ -91,9 +96,25 @@ export const INCOMING_CALL_ACCEPT_ACTION_DESCRIPTOR = msg({
 	comment:
 		'Button label for accepting an incoming direct call. Means answering a ringing call, not approving a request.',
 });
-export const INCOMING_CALL_REJECT_ACTION_DESCRIPTOR = msg({
-	message: 'Reject',
-	comment: 'Button label for rejecting an incoming direct call.',
+export const INCOMING_CALL_DECLINE_ACTION_DESCRIPTOR = msg({
+	message: 'Decline',
+	context: 'incoming-call-action',
+	comment:
+		'Button label for declining an incoming direct call. The caller stops ringing you and the call goes on without you.',
+});
+export const INCOMING_VIDEO_CALL_DESCRIPTOR = msg({
+	message: 'Incoming video call',
+	comment: 'Status line under the caller name while a DM or group DM video call is ringing for you.',
+});
+export const INCOMING_CALL_FROM_DESCRIPTOR = msg({
+	message: 'Incoming call from {name}',
+	comment:
+		'Screen reader announcement and dialog label when a call starts ringing for you. {name} is the person or group calling.',
+});
+export const INCOMING_VIDEO_CALL_FROM_DESCRIPTOR = msg({
+	message: 'Incoming video call from {name}',
+	comment:
+		'Screen reader announcement and dialog label when a video call starts ringing for you. {name} is the person or group calling.',
 });
 export const INCOMING_CALL_IGNORE_ACTION_DESCRIPTOR = msg({
 	message: 'Ignore',
@@ -151,12 +172,12 @@ export const VOICE_TOGGLE_DEAFEN_DESCRIPTOR = msg({
 		'Keyboard shortcut label. Toggles voice deafen, which controls whether the user hears voice chat. Distinct from microphone mute.',
 });
 export const VOICE_DEAFEN_SHORTCUT_DESCRIPTOR = msg({
-	message: 'Deafen shortcut',
+	message: 'Deafen keybind',
 	comment:
 		'Settings label for the keyboard shortcut that toggles voice deafen. Deafen controls hearing voice chat, not microphone mute.',
 });
 export const VOICE_SET_DEAFEN_SHORTCUT_DESCRIPTOR = msg({
-	message: 'Set deafen shortcut',
+	message: 'Set deafen keybind',
 	comment:
 		'Settings description for assigning the keyboard shortcut that toggles voice deafen. Deafen controls hearing voice chat, not microphone mute.',
 });
@@ -181,6 +202,20 @@ export const VOICE_INPUT_DEVICE_DESCRIPTOR = msg({
 export const VOICE_OUTPUT_DEVICE_DESCRIPTOR = msg({
 	message: 'Output device',
 	comment: 'Voice settings label for selecting a speaker or output device.',
+});
+export const VOICE_STREAMS_OUTPUT_DEVICE_DESCRIPTOR = msg({
+	message: 'Streams and sounds output',
+	comment:
+		'Voice settings label for the output device that plays Go Live audio, the soundboard and app sounds, apart from voice chat.',
+});
+export const VOICE_STREAMS_OUTPUT_DEVICE_DESCRIPTION_DESCRIPTOR = msg({
+	message:
+		'Go Live audio, soundboard and app sounds. Pick a different device here to route them apart from voice chat.',
+	comment: 'Voice settings helper text under the streams and sounds output device picker.',
+});
+export const VOICE_STREAMS_OUTPUT_SAME_AS_VOICE_DESCRIPTOR = msg({
+	message: 'Same as voice',
+	comment: 'Option in the streams and sounds output picker that plays them on the voice output device.',
 });
 export const VOICE_INPUT_VOLUME_DESCRIPTOR = msg({
 	message: 'Input volume',
@@ -332,8 +367,10 @@ export const VOICE_P2P_INDICATOR_DESCRIPTOR = msg({
 		'Short indicator shown beneath the Join button and in the call footer when the call is peer-to-peer. P2P means peer-to-peer: audio and video go directly between participants instead of through a server.',
 });
 export const VOICE_P2P_INDICATOR_TOOLTIP_DESCRIPTOR = msg({
-	message: 'Direct connection. Media is encrypted between participants.',
-	comment: 'Tooltip on the P2P indicator of a peer-to-peer call.',
+	message:
+		"Direct connection. Audio and video go directly between the people in the call, who can see each other's IP address.",
+	comment:
+		'Tooltip on the P2P indicator of a peer-to-peer call. Do not say or suggest that the call is end-to-end encrypted.',
 });
 export const VOICE_P2P_START_TITLE_DESCRIPTOR = msg({
 	message: 'Start in P2P mode?',
@@ -354,9 +391,10 @@ export const VOICE_P2P_LOWER_LATENCY_DESCRIPTOR = msg({
 	comment: 'Bullet point in the P2P call dialog. A benefit of peer-to-peer mode.',
 });
 export const VOICE_P2P_STREAM_QUALITY_DESCRIPTOR = msg({
-	message: 'Everyone in the call gets Plutonium stream quality for free: up to 4K source resolution and 60 fps.',
+	message:
+		'Everyone in the call gets {premiumProductName} stream quality for free, with up to 4K source resolution and 60 fps.',
 	comment:
-		'Bullet point in the P2P call dialog. Plutonium is the name of the paid subscription and must not be translated. 4K and fps are video terms.',
+		'Bullet point in the P2P call dialog. Preserve {premiumProductName}; it is inserted by code. 4K and fps are video terms.',
 });
 export const VOICE_P2P_IP_ADDRESS_DESCRIPTOR = msg({
 	message: 'Other participants can see your IP address.',
@@ -394,7 +432,7 @@ export const VOICE_P2P_ALWAYS_AGREE_DESCRIPTOR = msg({
 export const VOICE_P2P_ALWAYS_AGREE_SETTING_DESCRIPTOR = msg({
 	message: 'Join P2P calls without asking',
 	comment:
-		'Switch label in the keyboard accessibility settings. When on, joining a peer-to-peer call skips the confirmation dialog.',
+		'Switch label and settings search entry. When on, joining a peer-to-peer call skips the confirmation dialog.',
 });
 export const VOICE_P2P_ALWAYS_AGREE_SETTING_DESCRIPTION_DESCRIPTOR = msg({
 	message: 'Other participants in a P2P call can see your IP address.',

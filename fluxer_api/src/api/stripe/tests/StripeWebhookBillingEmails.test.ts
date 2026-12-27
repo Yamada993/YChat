@@ -3,22 +3,20 @@
 import {createTestAccount, type TestAccount} from '@app/api/auth/tests/AuthTestUtils';
 import {createUserID} from '@app/api/BrandedTypes';
 import {Config} from '@app/api/Config';
-import type {OperatorPassPurchaseRow} from '@app/api/database/types/OperatorPassTypes';
 import {getGatewayService} from '@app/api/middleware/ServiceRegistry';
 import {
 	getCacheService,
 	getPremiumStateReconciliationQueueService,
 	getUserRepository,
 } from '@app/api/middleware/ServiceSingletons';
-import {OperatorPassRepository} from '@app/api/operator_pass/OperatorPassRepository';
-import {getProductRegistry} from '@app/api/stripe/ProductRegistry';
+import {createGiftCodeRow} from '@app/api/models/GiftCode';
+import {getProductRegistry, ProductType} from '@app/api/stripe/ProductRegistry';
 import {type BillingCancelSource, enqueueBillingEmail} from '@app/api/stripe/services/BillingEmailService';
 import {StripeGiftReversalHandler} from '@app/api/stripe/services/StripeGiftReversalHandler';
 import {StripeSubscriptionService} from '@app/api/stripe/services/StripeSubscriptionService';
 import {
 	BILLING_EMAIL_PRICES,
 	billingEmailTestContext,
-	creditNote,
 	DAY_SECONDS,
 	type InvoiceOptions,
 	invoiceLine,
@@ -34,6 +32,8 @@ import type {ApiTestHarness} from '@app/api/test/ApiTestHarness';
 import type {StripeApiHandlers, StripeWebhookEventData} from '@app/api/test/msw/handlers/StripeApiHandlers';
 import {createTestWorkerHelpers} from '@app/api/test/SyncTaskWorkerService';
 import {createBuilder} from '@app/api/test/TestRequestBuilder';
+import {PaymentRepository} from '@app/api/user/repositories/PaymentRepository';
+import reconcileUserPayments from '@app/api/worker/tasks/ReconcileUserPayments';
 import sendBillingEmail from '@app/api/worker/tasks/SendBillingEmail';
 import {getWorkerDependencies} from '@app/api/worker/WorkerContext';
 import type {IEmailService} from '@pkgs/email/src/IEmailService';
@@ -96,9 +96,7 @@ describe('Stripe Webhook - billing emails', () => {
 			expect(receipts).toHaveLength(1);
 			expect(receipts[0]!.metadata).toMatchObject({
 				plan: 'monthly',
-				invoice_number: 'NUM-in_cus_paid',
 				total_minor: '499',
-				invoice_url: 'https://invoice.stripe.com/i/in_cus_paid',
 				renewal: '',
 			});
 		});
@@ -118,8 +116,27 @@ describe('Stripe Webhook - billing emails', () => {
 			});
 			const [receipt] = await emailsOfType(account.email, 'plutonium_payment_receipt');
 			expect(receipt!.metadata).toMatchObject({renewal: 'month', consent_at: acceptedAt});
-			const withdrawalEndsAt = new Date(receipt!.metadata.withdrawal_ends_at!).getTime();
-			expect(withdrawalEndsAt - Date.now()).toBeGreaterThan(13 * DAY_MS);
+			const withdrawalEndsOn = new Date(`${receipt!.metadata.withdrawal_ends_on!}T23:59:59Z`).getTime();
+			expect(withdrawalEndsOn - Date.now()).toBeGreaterThan(13 * DAY_MS);
+		});
+
+		test('gives a Brazilian Pix subscriber the 7-day withdrawal deadline and no EU consent paragraph', async () => {
+			const account = await createBuyer('cus_brl');
+			await invoiceWebhook('invoice.paid', {
+				id: 'in_brl',
+				customerId: 'cus_brl',
+				billingReason: 'subscription_create',
+				subscriptionMetadata: {
+					eu_withdrawal_waiver_required: 'false',
+					withdrawal_country: 'BR',
+					payment_method: 'pix',
+				},
+			});
+			const [receipt] = await emailsOfType(account.email, 'plutonium_payment_receipt');
+			expect(receipt!.metadata).toMatchObject({renewal: 'month', consent_at: ''});
+			const withdrawalEndsOn = new Date(`${receipt!.metadata.withdrawal_ends_on!}T23:59:59Z`).getTime();
+			expect(withdrawalEndsOn - Date.now()).toBeGreaterThan(6 * DAY_MS);
+			expect(withdrawalEndsOn - Date.now()).toBeLessThan(9 * DAY_MS);
 		});
 
 		test('names the new plan on an immediate switch from monthly to yearly', async () => {
@@ -130,8 +147,8 @@ describe('Stripe Webhook - billing emails', () => {
 				billingReason: 'subscription_update',
 				total: 4500,
 				lines: [
-					invoiceLine(BILLING_EMAIL_PRICES.monthlyUsd, {amount: -350, days: 18, proration: true}),
-					invoiceLine(BILLING_EMAIL_PRICES.yearlyUsd, {amount: 4850, days: 365}),
+					invoiceLine(BILLING_EMAIL_PRICES.monthly_usd, {amount: -350, days: 18, proration: true}),
+					invoiceLine(BILLING_EMAIL_PRICES.yearly_usd, {amount: 4850, days: 365}),
 				],
 			});
 			const [receipt] = await emailsOfType(account.email, 'plutonium_payment_receipt');
@@ -169,13 +186,6 @@ describe('Stripe Webhook - billing emails', () => {
 			expect(receipt!.metadata).toMatchObject({reverse_charge: 'true', tax_minor: ''});
 		});
 
-		test('attaches the invoice PDF', async () => {
-			const account = await createSubscriber('cus_pdf');
-			await invoiceWebhook('invoice.paid', renewal('cus_pdf', {invoicePdf: true}));
-			const [receipt] = await emailsOfType(account.email, 'plutonium_payment_receipt');
-			expect(receipt!.metadata.invoice_pdf).toBe('Invoice-NUM-in_cus_pdf.pdf');
-		});
-
 		test('sends a gift receipt without a service period', async () => {
 			const account = await createBuyer('cus_gift');
 			await invoiceWebhook('invoice.paid', {
@@ -183,10 +193,107 @@ describe('Stripe Webhook - billing emails', () => {
 				customerId: 'cus_gift',
 				billingReason: 'manual',
 				subscriptionId: null,
-				lines: [invoiceLine(BILLING_EMAIL_PRICES.gift1YearUsd, {amount: 4999})],
+				lines: [invoiceLine(BILLING_EMAIL_PRICES.gift_1_year_usd, {amount: 4999})],
 			});
 			const [receipt] = await emailsOfType(account.email, 'plutonium_payment_receipt');
 			expect(receipt!.metadata).toMatchObject({plan: 'gift_1_year', period_start: ''});
+		});
+
+		test('sends no gift receipt for a checkout that a promotion code made free', async () => {
+			const account = await createBuyer('cus_free_gift');
+			stripe.put.checkoutSession({
+				id: 'cs_free_gift',
+				mode: 'payment',
+				subscription: null,
+				invoice: null,
+				payment_intent: null,
+				payment_status: 'paid',
+				amount_total: 0,
+				metadata: {price_id: BILLING_EMAIL_PRICES.gift_1_year_usd, user_id: account.userId},
+			});
+			await sendBillingEmail({kind: 'gift_paid', id: 'cs_free_gift'}, createTestWorkerHelpers());
+			expect(await emailsOfType(account.email, 'plutonium_payment_receipt')).toHaveLength(0);
+		});
+
+		test('sends the gift receipt when reconciliation completes a gift whose webhook never came', async () => {
+			const account = await createBuyer('cus_stuck_gift');
+			stripe.put.checkoutSession({
+				id: 'cs_stuck_gift',
+				mode: 'payment',
+				subscription: null,
+				invoice: null,
+				payment_intent: 'pi_stuck_gift',
+				payment_status: 'paid',
+				amount_total: 4999,
+				metadata: {price_id: BILLING_EMAIL_PRICES.gift_1_year_usd, user_id: account.userId},
+			});
+			const paymentRepository = new PaymentRepository();
+			await paymentRepository.createPayment({
+				checkout_session_id: 'cs_stuck_gift',
+				user_id: createUserID(BigInt(account.userId)),
+				price_id: BILLING_EMAIL_PRICES.gift_1_year_usd,
+				product_type: ProductType.GIFT_1_YEAR,
+				status: 'pending',
+				is_gift: true,
+				created_at: new Date(Date.now() - 11 * 60 * 1000),
+			});
+			const dependencies = getWorkerDependencies();
+			Object.assign(dependencies, {paymentRepository});
+			try {
+				await reconcileUserPayments({userId: account.userId}, createTestWorkerHelpers());
+			} finally {
+				Reflect.deleteProperty(dependencies, 'paymentRepository');
+			}
+			expect((await paymentRepository.getPaymentByCheckoutSession('cs_stuck_gift'))?.status).toBe('completed');
+			const [receipt] = await emailsOfType(account.email, 'plutonium_payment_receipt');
+			expect(receipt!.metadata).toMatchObject({plan: 'gift_1_year'});
+		});
+
+		test('reuses the gift code already created for a checkout session when reconciliation completes it', async () => {
+			const account = await createBuyer('cus_partial_gift');
+			const userId = createUserID(BigInt(account.userId));
+			stripe.put.checkoutSession({
+				id: 'cs_partial_gift',
+				mode: 'payment',
+				subscription: null,
+				invoice: null,
+				payment_intent: null,
+				payment_status: 'paid',
+				amount_total: 0,
+				metadata: {price_id: BILLING_EMAIL_PRICES.gift_1_month_usd, user_id: account.userId, is_gift: 'true'},
+			});
+			const paymentRepository = new PaymentRepository();
+			await paymentRepository.createPayment({
+				checkout_session_id: 'cs_partial_gift',
+				user_id: userId,
+				price_id: BILLING_EMAIL_PRICES.gift_1_month_usd,
+				product_type: ProductType.GIFT_1_MONTH,
+				status: 'pending',
+				is_gift: true,
+				created_at: new Date(Date.now() - 11 * 60 * 1000),
+			});
+			await getUserRepository().createGiftCode(
+				createGiftCodeRow({
+					code: 'partialgiftcode0000000000000000000',
+					durationType: 'months',
+					durationQuantity: 1,
+					createdAt: new Date(),
+					createdByUserId: userId,
+					checkoutSessionId: 'cs_partial_gift',
+				}),
+			);
+			const dependencies = getWorkerDependencies();
+			Object.assign(dependencies, {paymentRepository});
+			try {
+				await reconcileUserPayments({userId: account.userId}, createTestWorkerHelpers());
+			} finally {
+				Reflect.deleteProperty(dependencies, 'paymentRepository');
+			}
+			const payment = await paymentRepository.getPaymentByCheckoutSession('cs_partial_gift');
+			expect(payment?.status).toBe('completed');
+			expect(payment?.giftCode).toBe('partialgiftcode0000000000000000000');
+			const gifts = await getUserRepository().findGiftCodesByCreator(userId);
+			expect(gifts.map((gift) => gift.code)).toEqual(['partialgiftcode0000000000000000000']);
 		});
 
 		test('sends the receipt in the buyer locale', async () => {
@@ -651,14 +758,20 @@ describe('Stripe Webhook - billing emails', () => {
 			expect(receipt!.metadata.subscription_reference).toBe('sub_cus_refund');
 		});
 
-		test('waits until a pending refund succeeds', async () => {
+		test('retries a pending refund until it succeeds and sends one receipt', async () => {
 			const account = await refundedPlutoniumBuyer();
-			await refundWebhook(
-				'refund.created',
-				stripeRefund({id: 're_slow', paymentIntentId: 'pi_in_refunded', status: 'pending'}),
-			);
+			stripe.put.refund(stripeRefund({id: 're_slow', paymentIntentId: 'pi_in_refunded', status: 'pending'}));
+			const retries: Array<Record<string, unknown>> = [];
+			const addJob = vi.fn(async (_task: string, payload: Record<string, unknown>) => {
+				retries.push(payload);
+				return 1n;
+			});
+			await sendBillingEmail({kind: 'refund', id: 're_slow'}, createTestWorkerHelpers({addJob}));
+			expect(retries).toEqual([{kind: 'refund', id: 're_slow', retry: 1}]);
 			expect(await emailsOfType(account.email, 'plutonium_refund_receipt')).toHaveLength(0);
-			await refundWebhook('refund.updated', stripeRefund({id: 're_slow', paymentIntentId: 'pi_in_refunded'}));
+			stripe.put.refund(stripeRefund({id: 're_slow', paymentIntentId: 'pi_in_refunded'}));
+			await sendBillingEmail(retries[0]!, createTestWorkerHelpers({addJob}));
+			expect(retries).toHaveLength(1);
 			expect(await emailsOfType(account.email, 'plutonium_refund_receipt')).toHaveLength(1);
 		});
 
@@ -687,113 +800,13 @@ describe('Stripe Webhook - billing emails', () => {
 		});
 	});
 
-	describe('donations', () => {
-		const DONOR = 'donor@example.com';
-		const donationSubscription = {is_donation: 'true', donation_email: DONOR, donation_locale: 'sv-SE'};
-
-		test('sends a receipt for each donation renewal', async () => {
-			await invoiceWebhook('invoice.paid', {
-				id: 'in_donation',
-				customerId: 'cus_donor',
-				subscriptionMetadata: donationSubscription,
-				lines: [invoiceLine('price_donation_custom', {amount: 1000})],
-				total: 1000,
-			});
-			const [receipt] = await emailsOfType(DONOR, 'donation_receipt');
-			expect(receipt!.metadata).toMatchObject({interval: 'month', total_minor: '1000', locale: 'sv-SE'});
-		});
-
-		test('tells the donor when a renewal payment fails', async () => {
-			await invoiceWebhook('invoice.payment_failed', {
-				id: 'in_donation_failed',
-				customerId: 'cus_donor',
-				status: 'open',
-				subscriptionMetadata: donationSubscription,
-				lines: [invoiceLine('price_donation_custom', {amount: 1000})],
-				total: 1000,
-			});
-			const [notice] = await emailsOfType(DONOR, 'donation_payment_failed');
-			expect(notice!.metadata).toMatchObject({reason: 'declined', amount_minor: '1000'});
-		});
-
-		test('sends a refund receipt for a refunded one-time donation', async () => {
-			stripe.put.paymentIntent({
-				id: 'pi_one_time_donation',
-				object: 'payment_intent',
-				status: 'succeeded',
-				metadata: {is_donation: 'true', donation_email: DONOR},
-			});
-			await refundWebhook(
-				'refund.created',
-				stripeRefund({id: 're_donation', paymentIntentId: 'pi_one_time_donation', amount: 2500}),
-			);
-			const [receipt] = await emailsOfType(DONOR, 'donation_refund_receipt');
-			expect(receipt!.metadata.amount_minor).toBe('2500');
-		});
-	});
-
-	describe('Operator Pass', () => {
-		async function operatorPassBuyer() {
-			const account = await createTestAccount(harness);
-			await new OperatorPassRepository().createPurchase({
-				checkout_session_id: 'cs_op',
-				purchaser_id: createUserID(BigInt(account.userId)),
-				status: 'completed',
-				phase: 'early_bird',
-				amount_minor: 19900,
-				currency: 'usd',
-				quote_honored: true,
-				payment_intent_id: 'pi_op',
-				created_at: new Date(),
-				version: 1,
-			} as OperatorPassPurchaseRow);
-			return account;
-		}
-
-		test('emails the buyer once about a refund made in the Stripe dashboard', async () => {
-			const account = await operatorPassBuyer();
-			const refund = stripeRefund({id: 're_op', paymentIntentId: 'pi_op', amount: 19900});
-			await refundWebhook('refund.created', refund);
-			await refundWebhook('refund.updated', refund);
-			const receipts = await emailsOfType(account.email, 'operator_pass_refund_receipt');
-			expect(receipts.map((receipt) => receipt.metadata.amount_minor)).toEqual(['19900']);
-		});
-
-		test('leaves refunds from a withdrawal to the withdrawal receipt', async () => {
-			const account = await operatorPassBuyer();
-			await refundWebhook(
-				'refund.created',
-				stripeRefund({
-					id: 're_op_withdrawal',
-					paymentIntentId: 'pi_op',
-					amount: 19900,
-					metadata: {checkout_session_id: 'cs_op', rejection_reason: 'operator_pass_withdrawal:cs_op'},
-				}),
-			);
-			expect(await emailsOfType(account.email, 'operator_pass_refund_receipt')).toHaveLength(0);
-		});
-
-		test('sends the buyer the invoice of a purchase', async () => {
-			const account = await createTestAccount(harness);
-			await invoiceWebhook('invoice.paid', {
-				id: 'in_op',
-				billingReason: 'manual',
-				subscriptionId: null,
-				total: 19900,
-				metadata: {operator_pass: 'true', operator_pass_purchaser_id: account.userId},
-				lines: [invoiceLine('price_operator_pass_inline', {amount: 19900})],
-			});
-			const [invoice] = await emailsOfType(account.email, 'operator_pass_invoice');
-			expect(invoice!.metadata).toMatchObject({
-				invoice_url: 'https://invoice.stripe.com/i/in_op',
-				total_minor: '19900',
-			});
-		});
-	});
-
 	describe('gifts', () => {
-		const MONTHLY: SubscriptionPatch = {price_id: BILLING_EMAIL_PRICES.monthlyUsd, unit_amount: 499, interval: 'month'};
-		const YEARLY: SubscriptionPatch = {price_id: BILLING_EMAIL_PRICES.yearlyUsd, unit_amount: 4999, interval: 'year'};
+		const MONTHLY: SubscriptionPatch = {
+			price_id: BILLING_EMAIL_PRICES.monthly_usd,
+			unit_amount: 499,
+			interval: 'month',
+		};
+		const YEARLY: SubscriptionPatch = {price_id: BILLING_EMAIL_PRICES.yearly_usd, unit_amount: 4999, interval: 'year'};
 
 		async function giftTrialSubscriber(
 			customerId: string,
@@ -898,37 +911,6 @@ describe('Stripe Webhook - billing emails', () => {
 		});
 	});
 
-	describe('credit notes', () => {
-		async function creditNoteWebhook(customerId: string, balanceAmount: number | null, patch: SubscriptionPatch = {}) {
-			const account = await createSubscriber(customerId);
-			stripe.put.subscription(`sub_${customerId}`, plutoniumSubscription(customerId, patch));
-			stripe.put.invoice(stripeInvoice(renewal(customerId)));
-			const note = creditNote({id: `cn_${customerId}`, invoiceId: `in_${customerId}`, balanceAmount});
-			stripe.put.creditNote(note);
-			await webhook(objectEvent('credit_note.created', note));
-			return emailsOfType(account.email, 'billing_credit_note');
-		}
-
-		test('tells the customer about credit added to their account', async () => {
-			const [email] = await creditNoteWebhook('cus_credit_note', 250);
-			expect(email!.metadata).toMatchObject({amount_minor: '250', invoice_number: 'NUM-in_cus_credit_note'});
-		});
-
-		test('says the credit comes off the next invoice of an active subscription', async () => {
-			const [email] = await creditNoteWebhook('cus_credit_active', 250);
-			expect(email!.metadata.upcoming_invoice).toBe('true');
-		});
-
-		test('offers a refund of the credit when the subscription has ended', async () => {
-			const [email] = await creditNoteWebhook('cus_credit_ended', 250, {status: 'canceled'});
-			expect(email!.metadata.upcoming_invoice).toBe('false');
-		});
-
-		test('sends nothing for a credit note paid out as a refund', async () => {
-			expect(await creditNoteWebhook('cus_refund_note', null)).toHaveLength(0);
-		});
-	});
-
 	describe('delivery', () => {
 		test('sends one receipt when the paid and succeeded events arrive together', async () => {
 			const account = await createSubscriber('cus_together');
@@ -941,13 +923,13 @@ describe('Stripe Webhook - billing emails', () => {
 			expect(await emailsOfType(account.email, 'plutonium_payment_receipt')).toHaveLength(1);
 		});
 
-		test('queues nothing on a self-hosted instance that has not turned billing emails on', async () => {
+		test('queues nothing when billing emails are off', async () => {
 			const addJob = vi.fn(async () => 1n);
-			Config.instance.selfHosted = true;
+			Config.stripe.billingEmails = false;
 			try {
 				await enqueueBillingEmail({addJob, cancelJob: async () => false}, {kind: 'invoice_paid', id: 'in_any'});
 			} finally {
-				Config.instance.selfHosted = false;
+				Config.stripe.billingEmails = true;
 			}
 			expect(addJob).not.toHaveBeenCalled();
 		});
@@ -955,11 +937,11 @@ describe('Stripe Webhook - billing emails', () => {
 		test('sends nothing from a queued job after billing emails are turned off', async () => {
 			const account = await createBuyer('cus_turned_off');
 			stripe.put.invoice(stripeInvoice({id: 'in_turned_off', customerId: 'cus_turned_off'}));
-			Config.instance.selfHosted = true;
+			Config.stripe.billingEmails = false;
 			try {
 				await sendBillingEmail({kind: 'invoice_paid', id: 'in_turned_off'}, createTestWorkerHelpers());
 			} finally {
-				Config.instance.selfHosted = false;
+				Config.stripe.billingEmails = true;
 			}
 			expect(await emailsOfType(account.email, 'plutonium_payment_receipt')).toHaveLength(0);
 		});

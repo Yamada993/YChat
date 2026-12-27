@@ -2,8 +2,9 @@
 
 import type {StatsForNerdsData} from '@app/features/voice/utils/VoiceStatsForNerdsPresenter';
 import type {AppMetricsSnapshot} from '@app/types/electron.d';
+import type {FluxerVoiceStatsBlock} from '@fluxer/voice_client/livekit';
 import type {VoiceEngineV2PerTrackStats} from '@fluxer/voice_engine_v2/src/protocol/types';
-import {renderToStaticMarkup} from 'react-dom/server';
+import type {ReactElement} from 'react';
 
 const VOICE_DEBUG_STATS_JSON_ELEMENT_ID = 'stats-json';
 const VOICE_DEBUG_STATS_MAX_VALUE_CHARS = 4096;
@@ -139,7 +140,6 @@ function SparklineRow({label, unit, samples}: SparklineRowProps) {
 						aria-label={`${label} sparkline: ${valueText}`}
 						data-flx="voice.diagnostics.voice-debug-stats-html.sparkline-row.img"
 					>
-						<title data-flx="voice.diagnostics.voice-debug-stats-html.sparkline-row.title">{`${label} sparkline`}</title>
 						<rect
 							x="0"
 							y="0"
@@ -222,6 +222,51 @@ function ProcessTable({metrics}: ProcessTableProps) {
 				{formatStatsValue(metrics.freeMemoryMB)} MB free of {formatStatsValue(metrics.totalMemoryMB)} MB
 			</p>
 		</section>
+	);
+}
+
+interface VoiceDebugStatsTable {
+	readonly title: string;
+	readonly record: Record<string, unknown>;
+}
+
+function fluxerVoiceStatsTables(stats: FluxerVoiceStatsBlock): Array<VoiceDebugStatsTable> {
+	const {e2ee, inboundStreams, ...connection} = stats;
+	const {decryptFailures, ...dave} = e2ee;
+	return [
+		{title: 'connectionStats', record: connection},
+		{
+			title: 'e2ee',
+			record: {
+				...dave,
+				decryptFailuresUnkeyed: decryptFailures.unkeyed,
+				decryptFailuresUnmapped: decryptFailures.unmapped,
+				decryptFailuresUndecryptable: decryptFailures.undecryptable,
+			},
+		},
+		...inboundStreams.map(({userId, connectionId, source, ssrcs, ...counters}) => ({
+			title: `inbound:${source} ${userId}/${connectionId}`,
+			record: {ssrcs: ssrcs.join(', '), ...counters},
+		})),
+	];
+}
+
+interface FluxerVoiceTablesProps {
+	stats: FluxerVoiceStatsBlock;
+}
+
+function FluxerVoiceTables({stats}: FluxerVoiceTablesProps) {
+	return (
+		<>
+			{fluxerVoiceStatsTables(stats).map(({title, record}) => (
+				<StatsTable
+					key={title}
+					title={title}
+					record={record}
+					data-flx="voice.diagnostics.voice-debug-stats-html.fluxer-voice-tables.stats-table"
+				/>
+			))}
+		</>
 	);
 }
 
@@ -355,6 +400,12 @@ function VoiceDebugStats({data, generatedAtIso}: VoiceDebugStatsProps) {
 				record={buildNetworkRecord(data)}
 				data-flx="voice.diagnostics.voice-debug-stats-html.voice-debug-stats.stats-table--3"
 			/>
+			{data.connectionStats && (
+				<FluxerVoiceTables
+					stats={data.connectionStats}
+					data-flx="voice.diagnostics.voice-debug-stats-html.voice-debug-stats.fluxer-voice-tables"
+				/>
+			)}
 			<StatsTable
 				title="publisherTransport"
 				record={asStatsRecord(data.network.publisherTransport)}
@@ -440,7 +491,13 @@ function VoiceDebugStatsUnavailable({generatedAtIso, message}: VoiceDebugStatsUn
 	);
 }
 
-export function renderVoiceDebugStatsHtml(data: StatsForNerdsData, generatedAtIso: string): string {
+async function loadStaticMarkupRenderer(): Promise<(element: ReactElement) => string> {
+	const {renderToStaticMarkup} = await import('react-dom/server');
+	return renderToStaticMarkup;
+}
+
+export async function renderVoiceDebugStatsHtml(data: StatsForNerdsData, generatedAtIso: string): Promise<string> {
+	const renderToStaticMarkup = await loadStaticMarkupRenderer();
 	return renderToStaticMarkup(
 		<VoiceDebugStats
 			data={data}
@@ -450,7 +507,8 @@ export function renderVoiceDebugStatsHtml(data: StatsForNerdsData, generatedAtIs
 	);
 }
 
-export function renderVoiceDebugStatsUnavailableHtml(message: string, generatedAtIso: string): string {
+export async function renderVoiceDebugStatsUnavailableHtml(message: string, generatedAtIso: string): Promise<string> {
+	const renderToStaticMarkup = await loadStaticMarkupRenderer();
 	return renderToStaticMarkup(
 		<VoiceDebugStatsUnavailable
 			message={message}

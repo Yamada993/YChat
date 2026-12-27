@@ -18,6 +18,7 @@ import type {ILiveKitService} from '@app/api/infrastructure/ILiveKitService';
 import type {ISnowflakeService} from '@app/api/infrastructure/ISnowflakeService';
 import type {IVoiceRoomStore} from '@app/api/infrastructure/IVoiceRoomStore';
 import type {UserCacheService} from '@app/api/infrastructure/UserCacheService';
+import {disconnectInBackground, isVoiceBackend} from '@app/api/infrastructure/VoiceBackendRouter';
 import {Logger} from '@app/api/Logger';
 import type {LimitConfigService} from '@app/api/limits/LimitConfigService';
 import {resolveLimitSafe} from '@app/api/limits/LimitConfigUtils';
@@ -25,11 +26,12 @@ import {createLimitMatchContext} from '@app/api/limits/LimitMatchContextBuilder'
 import type {RequestCache} from '@app/api/middleware/RequestCacheMiddleware';
 import type {Channel} from '@app/api/models/Channel';
 import type {User} from '@app/api/models/User';
-import {deleteChannelMessageSearchDocuments} from '@app/api/search/MessageSearchIndexCleanup';
+import {queueChannelMessageSearchDocumentDeletion} from '@app/api/search/MessageSearchIndexCleanup';
 import {assertAccountNotLimited} from '@app/api/user/AccountLimit';
 import type {UserRepository} from '@app/api/user/repositories/UserRepository';
 import {canUserAccessNsfwContent} from '@app/api/utils/AgeUtils';
 import {UserPermissionUtils} from '@app/api/utils/UserPermissionUtils';
+import type {VoiceAvailabilityService} from '@app/api/voice/VoiceAvailabilityService';
 import {ChannelTypes, MessageTypes} from '@fluxer/constants/src/ChannelConstants';
 import type {LimitKey} from '@fluxer/constants/src/LimitConfigMetadata';
 import {MAX_GROUP_DM_RECIPIENTS} from '@fluxer/constants/src/LimitConstants';
@@ -41,7 +43,7 @@ import {UnknownChannelError} from '@fluxer/errors/src/domains/channel/UnknownCha
 import {CannotRemoveOtherRecipientsError} from '@fluxer/errors/src/domains/core/CannotRemoveOtherRecipientsError';
 import {InputValidationError} from '@fluxer/errors/src/domains/core/InputValidationError';
 import {MissingAccessError} from '@fluxer/errors/src/domains/core/MissingAccessError';
-import {NsfwContentRequiresAgeVerificationError} from '@fluxer/errors/src/domains/moderation/NsfwContentRequiresAgeVerificationError';
+import {NsfwContentAgeRestrictedError} from '@fluxer/errors/src/domains/moderation/NsfwContentAgeRestrictedError';
 import {NotFriendsWithUserError} from '@fluxer/errors/src/domains/user/NotFriendsWithUserError';
 
 export class GroupDmOperationsService {
@@ -58,6 +60,7 @@ export class GroupDmOperationsService {
 		private readonly limitConfigService: LimitConfigService,
 		private readonly voiceRoomStore: IVoiceRoomStore,
 		private readonly liveKitService: ILiveKitService,
+		private readonly voiceAvailabilityService: Pick<VoiceAvailabilityService, 'listUpFluxerVoiceServers'> | null,
 	) {
 		this.userPermissionUtils = new UserPermissionUtils(userRepository, guildRepository);
 	}
@@ -170,7 +173,7 @@ export class GroupDmOperationsService {
 			return {channel, recipientAdded: false};
 		}
 		if (channel.isNsfw && !(await this.canJoinMatureGroup(recipientId))) {
-			throw new NsfwContentRequiresAgeVerificationError();
+			throw new NsfwContentAgeRestrictedError();
 		}
 		const inviterUser = inviterId ? await this.userRepository.findUnique(inviterId) : null;
 		const fallbackLimit = MAX_GROUP_DM_RECIPIENTS;
@@ -179,10 +182,13 @@ export class GroupDmOperationsService {
 			throw new MaxGroupDmRecipientsError(recipientLimit);
 		}
 		const updatedRecipientIds = new Set([...channel.recipientIds, recipientId]);
-		const updatedChannel = await this.channelRepository.channelData.upsert({
-			...channel.toRow(),
-			recipient_ids: updatedRecipientIds,
-		});
+		const updatedChannel = await this.channelRepository.channelData.upsert(
+			{
+				...channel.toRow(),
+				recipient_ids: updatedRecipientIds,
+			},
+			channel.toRow(),
+		);
 		await this.userRepository.openPrivateChannelForUser(recipientId, updatedChannel);
 		const recipientUserResponse = await this.userCacheService.getUserPartialResponse(recipientId, requestCache);
 		const messageId = createMessageID(await this.snowflakeService.generateForChannel(channelId));
@@ -263,7 +269,7 @@ export class GroupDmOperationsService {
 		}
 		if (updatedRecipientIds.size === 0) {
 			await this.channelRepository.messages.deleteAllChannelMessages(channelId);
-			await deleteChannelMessageSearchDocuments(channelId, {context: {source: 'group_dm_delete'}});
+			queueChannelMessageSearchDocumentDeletion(channelId, {context: {source: 'group_dm_delete'}});
 			await this.channelRepository.channelData.delete(channelId);
 			await this.userRepository.closeDmForUser(recipientId, channelId);
 			await this.disconnectRemovedRecipientFromCall(channelId, recipientId);
@@ -277,12 +283,15 @@ export class GroupDmOperationsService {
 		}
 		const updatedNicknames = new Map(channel.nicknames);
 		updatedNicknames.delete(recipientId.toString());
-		const updatedChannel = await this.channelRepository.channelData.upsert({
-			...channel.toRow(),
-			owner_id: newOwnerId,
-			recipient_ids: updatedRecipientIds,
-			nicks: updatedNicknames.size > 0 ? updatedNicknames : null,
-		});
+		const updatedChannel = await this.channelRepository.channelData.upsert(
+			{
+				...channel.toRow(),
+				owner_id: newOwnerId,
+				recipient_ids: updatedRecipientIds,
+				nicks: updatedNicknames.size > 0 ? updatedNicknames : null,
+			},
+			channel.toRow(),
+		);
 		await this.userRepository.closeDmForUser(recipientId, channelId);
 		await this.disconnectRemovedRecipientFromCall(channelId, recipientId);
 		const recipientUserResponse = await this.userCacheService.getUserPartialResponse(recipientId, requestCache);
@@ -331,16 +340,31 @@ export class GroupDmOperationsService {
 			await this.gatewayService.disconnectVoiceUserIfInChannel({channelId, userId: recipientId});
 			const recipientVoiceStates = voiceStates.filter((voiceState) => voiceState.userId === recipientId.toString());
 			if (recipientVoiceStates.length === 0) return;
-			const pinnedServer = await this.voiceRoomStore.getPinnedRoomServer(undefined, channelId);
-			if (!pinnedServer) return;
-			for (const voiceState of recipientVoiceStates) {
-				await this.liveKitService.disconnectParticipant({
-					userId: recipientId,
-					channelId,
-					connectionId: voiceState.connectionId,
-					regionId: pinnedServer.regionId,
-					serverId: pinnedServer.serverId,
-				});
+			const servers = await this.voiceRoomStore.resolveRoomServers(undefined, channelId);
+			if (servers.length === 0) {
+				const fluxerVoiceServers =
+					isVoiceBackend(this.liveKitService) && this.voiceAvailabilityService !== null
+						? this.voiceAvailabilityService.listUpFluxerVoiceServers()
+						: [];
+				for (const voiceState of recipientVoiceStates) {
+					disconnectInBackground(this.liveKitService, fluxerVoiceServers, {
+						userId: recipientId,
+						channelId,
+						connectionId: voiceState.connectionId,
+					});
+				}
+				return;
+			}
+			for (const {regionId, serverId} of servers) {
+				for (const voiceState of recipientVoiceStates) {
+					await this.liveKitService.disconnectParticipant({
+						userId: recipientId,
+						channelId,
+						connectionId: voiceState.connectionId,
+						regionId,
+						serverId,
+					});
+				}
 			}
 		} catch (error) {
 			Logger.error(

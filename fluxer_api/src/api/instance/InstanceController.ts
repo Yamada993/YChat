@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {createHash} from 'node:crypto';
+import {passkeyMigrationRpIdFor} from '@app/api/auth/services/PasskeyRelyingParty';
 import {Config} from '@app/api/Config';
+import type {AgePolicyConfig} from '@app/api/config/APIConfig';
 import type {NatsGifProvider} from '@app/api/gif/NatsGifProvider';
 import {withAccountIdentitySetupLock} from '@app/api/instance/AccountIdentitySetupLock';
+import {isApiProxiedAttachments} from '@app/api/instance/AttachmentAccessMode';
 import {type CustomBadge, compareBigInts} from '@app/api/instance/custom_badges/CustomBadgeRepository';
 import {
 	type DiscoveryValidators,
@@ -12,6 +15,7 @@ import {
 } from '@app/api/instance/DiscoveryValidators';
 import {customBadgeImageUrl} from '@app/api/instance/InstanceAssetReferences';
 import type {BuiltInBadgeImages} from '@app/api/instance/InstanceConfigRepository';
+import {movedWebOrigins} from '@app/api/instance/LegacyWebOrigins';
 import {assertSetupToken} from '@app/api/instance/SetupToken';
 import {getStatusPageDetector} from '@app/api/instance/StatusPageDetector';
 import {RateLimitMiddleware} from '@app/api/middleware/RateLimitMiddleware';
@@ -24,7 +28,7 @@ import type {HonoEnv} from '@app/api/types/HonoEnv';
 import {entityTagMatches} from '@app/api/utils/EntityTag';
 import {requireConfiguredClientIp} from '@app/api/utils/RequestClientIp';
 import {Validator} from '@app/api/Validator';
-import {endpointOrigin} from '@app/api/voice/VoiceServerEndpoints';
+import {listVoiceOrigins} from '@app/api/voice/VoiceOrigins';
 import {
 	type EmailDeliveryState,
 	EmailDeliveryStates,
@@ -33,23 +37,25 @@ import {
 import {
 	type AccountIdentity,
 	AccountIdentityDecisionSources,
-	AccountIdentityModes,
 	TagStyles,
 } from '@fluxer/constants/src/AccountIdentityConstants';
 import {resolveEffectiveVerificationBasis, resolveIdentifierFirst} from '@fluxer/constants/src/AccountTierRules';
 import {API_CODE_VERSION} from '@fluxer/constants/src/AppConstants';
 import {BUILT_IN_GUILD_BADGE_KINDS, type HideableBuiltInBadgeKind} from '@fluxer/constants/src/BadgeConstants';
-import {ValidationErrorCodes} from '@fluxer/constants/src/ValidationErrorCodes';
 import {AccountIdentityLockedError} from '@fluxer/errors/src/domains/auth/AccountIdentityLockedError';
 import {InputValidationError} from '@fluxer/errors/src/domains/core/InputValidationError';
+import {resolveFluxerVersion} from '@fluxer/hono/src/middleware/VersionHeader';
 import {buildDiscoveryResponse, type DiscoveryStaticInput} from '@fluxer/instance_bootstrap/src/BuildDiscovery';
 import type {InstanceAppPublic} from '@fluxer/instance_bootstrap/src/Types';
 import type {AccountsConfig, AuthConfig} from '@fluxer/schema/src/domains/admin/AccountsConfigSchemas';
 import type {CaptchaConfig} from '@fluxer/schema/src/domains/admin/CaptchaSchemas';
 import {toDomainMigrationDiscovery} from '@fluxer/schema/src/domains/admin/DomainMigrationSchemas';
+import type {GeoEntry} from '@fluxer/schema/src/domains/geolocation/GeolocationSchemas';
 import {
 	InstanceAccountIdentityResponse,
 	InstanceAccountIdentityUpdateRequest,
+	type InstanceAgePolicy,
+	type InstanceAgePolicyAction,
 	type InstanceBadge,
 	InstanceBadgesQuery,
 	InstanceBadgesResponse,
@@ -62,6 +68,12 @@ import type {Hono} from 'hono';
 
 let discoveryValidators: DiscoveryValidators | null = null;
 
+function toAgePolicyDiscovery(agePolicy: AgePolicyConfig): InstanceAgePolicy {
+	const geos = (entries: Array<GeoEntry>, action: InstanceAgePolicyAction) =>
+		entries.map((entry) => ({country_code: entry.countryCode, region_code: entry.regionCode, action}));
+	return {geos: geos(agePolicy.restricted, 'restrict')};
+}
+
 function buildDiscoveryStaticInput(
 	gifService: NatsGifProvider | undefined,
 	appPublic: InstanceAppPublic,
@@ -72,6 +84,8 @@ function buildDiscoveryStaticInput(
 		auth: AuthConfig;
 		accounts: AccountsConfig;
 		instantAccountAvailability: InstantAccountAvailability;
+		soundboard: boolean;
+		fluxerVoice: boolean;
 	},
 ): DiscoveryStaticInput {
 	const signIn = resolveIdentifierFirst({
@@ -80,7 +94,7 @@ function buildDiscoveryStaticInput(
 		deliveryState: runtime.emailDeliveryState,
 	});
 	const apiClientEndpoint = Config.endpoints.apiClient;
-	const apiPublicEndpoint = Config.endpoints.apiPublic;
+	const apiPublicEndpoint = Config.endpoints.apiPublicDiscovery;
 	let gifProvider: NatsGifProvider | undefined;
 	if (gifService !== undefined) {
 		gifProvider = gifService;
@@ -99,6 +113,7 @@ function buildDiscoveryStaticInput(
 			api: apiClientEndpoint,
 			api_client: apiClientEndpoint,
 			api_public: apiPublicEndpoint,
+			...(Config.endpoints.apiTransportDiscovery ? {api_transport: Config.endpoints.apiTransportDiscovery} : {}),
 			gateway: Config.endpoints.gateway,
 			media: Config.endpoints.media,
 			upload_relay: Config.mediaProxy.uploadRelay.endpoint,
@@ -119,9 +134,13 @@ function buildDiscoveryStaticInput(
 			stripe_serviceable: isStripeServiceable(),
 			self_hosted: Config.instance.selfHosted,
 			presigned_attachment_uploads: Config.presignedAttachmentUploadsEnabled,
+			...(isApiProxiedAttachments() ? {proxy_attachments_through_api: true} : {}),
+			...(runtime.soundboard ? {soundboard: true} : {}),
+			...(runtime.fluxerVoice ? {fluxer_voice: true} : {}),
 			emails_enabled: runtime.emailDeliveryState === EmailDeliveryStates.ON,
 			phone_verification_enabled: false,
 			discovery_enabled: Config.discovery.enabled,
+			...(Config.discovery.applicationsPaused ? {discovery_applications_paused: true} : {}),
 			account_identity: runtime.accountIdentity.mode,
 			tag_style: runtime.accountIdentity.tagStyle,
 			identifier_first: signIn.identifierFirst,
@@ -147,20 +166,8 @@ function buildDiscoveryStaticInput(
 			public_vapid_key: Config.push.publicVapidKey ?? null,
 		},
 		appPublic,
+		agePolicy: toAgePolicyDiscovery(Config.instance.agePolicy),
 	};
-}
-
-function listVoiceOrigins(): Array<string> {
-	const topology = getVoiceTopology();
-	if (!topology) return [];
-	const origins = new Set<string>();
-	for (const region of topology.getAllRegions()) {
-		for (const server of topology.getServersForRegion(region.id)) {
-			const origin = endpointOrigin(server.endpoint);
-			if (origin) origins.add(origin);
-		}
-	}
-	return Array.from(origins).sort();
 }
 
 function mapBuiltInGuildBadgeImagesForDiscovery(images: BuiltInBadgeImages): InstanceBuiltInGuildBadgeImages {
@@ -212,8 +219,7 @@ export function InstanceController(app: Hono<HonoEnv>) {
 			statusCode: 200,
 			security: [],
 			tags: ['Instance'],
-			description:
-				'Returns the instance discovery document including API endpoints, feature flags, and limits. This is the canonical discovery endpoint for all Fluxer clients.',
+			description: 'Returns the instance discovery document with endpoints, features and limits.',
 		}),
 		async (ctx) => {
 			ctx.header('Access-Control-Allow-Origin', '*');
@@ -237,6 +243,7 @@ export function InstanceController(app: Hono<HonoEnv>) {
 				badgeHead,
 				builtInBadgeImages,
 				hiddenBuiltInBadges,
+				fluxerVoiceConfig,
 			] = await Promise.all([
 				instanceConfigRepository.getRegistrationPublicConfig(),
 				instanceConfigRepository.getInstanceCommunityPublicConfig(),
@@ -253,7 +260,16 @@ export function InstanceController(app: Hono<HonoEnv>) {
 				getCustomBadgeCatalog().readDiscoveryHead(),
 				instanceConfigRepository.getBuiltInBadgeImages(),
 				instanceConfigRepository.getHiddenBuiltInBadges(),
+				instanceConfigRepository.getFluxerVoiceConfig(),
 			]);
+			const mediaService = ctx.get('mediaService');
+			const connectionProviders = [...(await instanceConfigRepository.getConnectionProviderIndex()).values()]
+				.filter(({provider}) => provider.enabled)
+				.map(({provider}) => ({
+					id: provider.id,
+					name: provider.name,
+					icon_url: provider.icon_url ? mediaService.getExternalMediaProxyURL(provider.icon_url) : null,
+				}));
 			const statusPageInstatus = await getStatusPageDetector().isInstatus(appPublicConfig.branding.status_page_url);
 			const lockReason =
 				Config.instance.selfHosted && !appPublicConfig.setup.configured
@@ -266,6 +282,8 @@ export function InstanceController(app: Hono<HonoEnv>) {
 							account_identity_locked: lockReason !== null,
 							account_identity_lock_reason: lockReason,
 							setup_token_required: await instanceConfigRepository.isSetupTokenRequired(),
+							install_method: Config.instance.setup.installMethod,
+							setup_command: Config.instance.setup.command,
 						};
 			const discovery = buildDiscoveryResponse(
 				buildDiscoveryStaticInput(
@@ -286,26 +304,34 @@ export function InstanceController(app: Hono<HonoEnv>) {
 						auth,
 						accounts,
 						instantAccountAvailability,
+						soundboard: fluxerVoiceConfig.soundboard_enabled,
+						fluxerVoice: fluxerVoiceConfig.enabled,
 					},
 				),
 				{
 					sso,
 					registration,
 					community,
-					services,
+					services: {...services, connection_providers: connectionProviders},
 					limits,
 				},
 			);
 			const response = {
 				...discovery,
+				version: resolveFluxerVersion(),
 				notice,
-				domain_migration: toDomainMigrationDiscovery(domainMigration),
+				domain_migration: toDomainMigrationDiscovery(
+					domainMigration,
+					movedWebOrigins(),
+					passkeyMigrationRpIdFor(Config.auth.passkeys.rpId),
+					Config.auth.passkeys.rpId,
+				),
 				guild_badges: badgeHead.value.badges.map(mapGuildBadge),
 				guild_badges_partial: badgeHead.value.partial,
 				custom_badges_version: getCustomBadgeCatalog().clientVersion(badgeHead.version),
 				built_in_guild_badge_images: mapBuiltInGuildBadgeImagesForDiscovery(builtInBadgeImages),
 				hidden_built_in_guild_badges: mapHiddenBuiltInGuildBadgesForDiscovery(hiddenBuiltInBadges),
-				voice_origins: listVoiceOrigins(),
+				voice_origins: listVoiceOrigins(getVoiceTopology()),
 			};
 			discoveryValidators = nextDiscoveryValidators(response, discoveryValidators);
 			ctx.header('ETag', discoveryValidators.etag);
@@ -329,8 +355,7 @@ export function InstanceController(app: Hono<HonoEnv>) {
 		OpenAPI({
 			operationId: 'list_instance_badges',
 			summary: 'List community badges',
-			description:
-				'Lists the custom badges that communities on this instance can show, in display order. Send ids to look up the badges listed in badge_ids of a community, or page through every badge with after and limit. Send the custom_badges_version from discovery as version. While that is still the current version, the response can be cached for a day.',
+			description: 'Lists the custom badges that guilds on this instance can show.',
 			responseSchema: InstanceBadgesResponse,
 			statusCode: 200,
 			security: [],
@@ -385,8 +410,7 @@ export function InstanceController(app: Hono<HonoEnv>) {
 			statusCode: 204,
 			security: [],
 			tags: ['Instance'],
-			description:
-				'Checks a setup token before the setup wizard asks for anything else. It returns 204 when the token is correct, and also when the instance no longer needs one. A missing or wrong token fails with the same field codes as registration and counts toward the same allowance of wrong tokens. The check never uses up the token.',
+			description: 'Checks the setup token of a new instance.',
 		}),
 		async (ctx) => {
 			const {setup_token} = ctx.req.valid('json');
@@ -412,8 +436,7 @@ export function InstanceController(app: Hono<HonoEnv>) {
 			statusCode: 200,
 			security: [],
 			tags: ['Instance'],
-			description:
-				'Sets how people sign in on a new self-hosted instance, and for email sign-in whether usernames are unique with no tag. Username sign-in always uses unique usernames. It works only before setup is finished and before the first account exists. After that it fails with ACCOUNT_IDENTITY_LOCKED. While the instance requires a setup token, the request must send it as setup_token.',
+			description: 'Sets how people sign in on a new self-hosted instance.',
 		}),
 		async (ctx) => {
 			const {mode, tag_style, setup_token} = ctx.req.valid('json');
@@ -426,9 +449,6 @@ export function InstanceController(app: Hono<HonoEnv>) {
 				presented: setup_token,
 				clientIp: requireConfiguredClientIp(ctx.req.raw, config.proxy),
 			});
-			if (mode === AccountIdentityModes.USERNAME && tag_style === TagStyles.RANDOM) {
-				throw InputValidationError.fromCode('tag_style', ValidationErrorCodes.TAG_STYLE_REQUIRES_EMAIL_SIGN_IN);
-			}
 			const identity = await withAccountIdentitySetupLock(cache, async () => {
 				if (await instanceConfigRepository.isAccountIdentityLocked()) {
 					throw new AccountIdentityLockedError();

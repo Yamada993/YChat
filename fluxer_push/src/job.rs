@@ -6,6 +6,7 @@ use thiserror::Error;
 pub const SUBJECT_MESSAGE: &str = "push.job.message";
 pub const SUBJECT_CLEAR: &str = "push.job.clear";
 pub const SUBJECT_RING: &str = "push.job.ring";
+pub const SUBJECT_RING_CANCEL: &str = "push.job.ring_cancel";
 pub const QUEUE_GROUP: &str = "fluxer-push";
 
 const SUPPORTED_VERSION: u8 = 1;
@@ -29,6 +30,8 @@ pub struct MessageJob {
     pub parent_name: Option<String>,
     #[serde(default)]
     pub channel_name: Option<String>,
+    #[serde(default)]
+    pub age_restricted: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -43,6 +46,18 @@ pub struct NotificationFields {
     pub url: String,
     #[serde(default)]
     pub image_url: Option<String>,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    #[serde(default)]
+    pub guild_name: Option<String>,
+    #[serde(default)]
+    pub conversation_name: Option<String>,
+    #[serde(default)]
+    pub conversation_kind: Option<String>,
+    #[serde(default)]
+    pub preview_kind: Option<String>,
+    #[serde(default)]
+    pub preview_arg: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -69,6 +84,15 @@ pub struct RingJob {
     pub caller_name: Option<String>,
     #[serde(default)]
     pub caller_avatar_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct RingCancelJob {
+    pub v: u8,
+    pub user_id: String,
+    pub channel_id: String,
+    pub message_id: String,
+    pub started_at_ms: i64,
 }
 
 #[derive(Debug, Error)]
@@ -110,6 +134,12 @@ pub fn decode_clear(bytes: &[u8]) -> Result<ClearJob, JobError> {
 
 pub fn decode_ring(bytes: &[u8]) -> Result<RingJob, JobError> {
     let job: RingJob = serde_json::from_slice(bytes)?;
+    supported(job.v)?;
+    Ok(job)
+}
+
+pub fn decode_ring_cancel(bytes: &[u8]) -> Result<RingCancelJob, JobError> {
+    let job: RingCancelJob = serde_json::from_slice(bytes)?;
     supported(job.v)?;
     Ok(job)
 }

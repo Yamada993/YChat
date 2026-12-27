@@ -5,6 +5,7 @@ const DESKTOP_CEILING_IMAGE_SOURCES: ReadonlyArray<string> = Object.freeze(['htt
 const DESKTOP_CEILING_MEDIA_SOURCES: ReadonlyArray<string> = Object.freeze(['https:', 'blob:', 'data:']);
 
 const FRAME_SOURCES: ReadonlyArray<string> = Object.freeze([
+	'https://www.youtube-nocookie.com/embed/',
 	'https://www.youtube.com/embed/',
 	'https://www.youtube.com/s/player/',
 ]);
@@ -33,7 +34,7 @@ const STYLE_SOURCES: ReadonlyArray<string> = Object.freeze([
 const FONT_SOURCES: ReadonlyArray<string> = Object.freeze([
 	'https://*.yamada.top',
 	'https://fonts.gstatic.com',
-	'https://api.fonts.coollabs.io',
+	'https://cdn.fonts.coollabs.io',
 ]);
 
 const CONNECT_SOURCES: ReadonlyArray<string> = Object.freeze([
@@ -58,12 +59,15 @@ const DIRECTIVE_SEPARATOR = '; ';
 
 interface LocalAppCSPRequest {
 	readonly nonce: string;
-	readonly cleartextInstanceOrigins?: ReadonlyArray<string>;
+	readonly instanceOrigins?: ReadonlyArray<string>;
 }
 
-export function buildLocalAppCSP({nonce, cleartextInstanceOrigins = []}: LocalAppCSPRequest): string {
+export function buildLocalAppCSP({nonce, instanceOrigins = []}: LocalAppCSPRequest): string {
 	const cleartextSources = [...LOOPBACK_HTTP_SOURCES];
-	extendFrom(cleartextSources, cleartextInstanceOrigins.filter(isCleartextOriginSource));
+	extendFrom(cleartextSources, instanceOrigins.filter(isCleartextOriginSource));
+	const instanceSources = instanceOrigins.filter(
+		(origin) => isCleartextOriginSource(origin) || isSecureOriginSource(origin),
+	);
 
 	const directives: Array<string> = [];
 
@@ -75,6 +79,7 @@ export function buildLocalAppCSP({nonce, cleartextInstanceOrigins = []}: LocalAp
 
 	const style = [SELF_SOURCE, "'unsafe-inline'"];
 	extendFrom(style, STYLE_SOURCES);
+	extendFrom(style, instanceSources);
 	directives.push(`style-src ${style.join(' ')}`);
 
 	const image = [SELF_SOURCE, 'blob:', 'data:'];
@@ -89,8 +94,9 @@ export function buildLocalAppCSP({nonce, cleartextInstanceOrigins = []}: LocalAp
 	extendFrom(media, cleartextSources);
 	directives.push(`media-src ${media.join(' ')}`);
 
-	const font = [SELF_SOURCE, 'data:'];
+	const font = [SELF_SOURCE, 'blob:', 'data:'];
 	extendFrom(font, FONT_SOURCES);
+	extendFrom(font, instanceSources);
 	directives.push(`font-src ${font.join(' ')}`);
 
 	const connect = [SELF_SOURCE, 'blob:', 'data:'];
@@ -130,6 +136,16 @@ function isCleartextOriginSource(origin: string): boolean {
 		return false;
 	}
 	return url.protocol === 'http:' && url.origin === origin && !url.hostname.startsWith('[');
+}
+
+function isSecureOriginSource(origin: string): boolean {
+	let url: URL;
+	try {
+		url = new URL(origin);
+	} catch {
+		return false;
+	}
+	return url.protocol === 'https:' && url.origin === origin && !url.hostname.startsWith('[');
 }
 
 function extendFrom(target: Array<string>, defaults: ReadonlyArray<string>): void {

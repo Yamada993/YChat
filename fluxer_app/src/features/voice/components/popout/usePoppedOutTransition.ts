@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import Accessibility from '@app/features/accessibility/state/Accessibility';
 import {
 	createPoppedOutSurfaceSnapshot,
 	isPoppedOutSurfaceTransitioning,
@@ -15,16 +16,16 @@ export interface PoppedOutTransition {
 }
 
 export function usePoppedOutTransition(isPoppedOut: boolean): PoppedOutTransition {
-	const [snapshot, setSnapshot] = useState(() => createPoppedOutSurfaceSnapshot(isPoppedOut));
-	useEffect(() => {
-		setSnapshot((current) => transitionPoppedOutSurfaceSnapshot(current, {type: 'popout.update', isPoppedOut}));
-	}, [isPoppedOut]);
+	const [storedSnapshot, setSnapshot] = useState(() => createPoppedOutSurfaceSnapshot(isPoppedOut));
+	const snapshot = transitionPoppedOutSurfaceSnapshot(storedSnapshot, {type: 'popout.update', isPoppedOut});
+	if (snapshot !== storedSnapshot) setSnapshot(snapshot);
 	const handleTransitionEnd = useCallback(() => {
 		setSnapshot((current) => transitionPoppedOutSurfaceSnapshot(current, {type: 'popout.transition-end'}));
 	}, []);
 	useEffect(() => {
 		if (!isPoppedOutSurfaceTransitioning(snapshot)) return;
-		const timeout = window.setTimeout(handleTransitionEnd, POPPED_OUT_TRANSITION_FALLBACK_MS);
+		const delay = Accessibility.useReducedMotion ? 0 : POPPED_OUT_TRANSITION_FALLBACK_MS;
+		const timeout = window.setTimeout(handleTransitionEnd, delay);
 		return () => window.clearTimeout(timeout);
 	}, [snapshot, handleTransitionEnd]);
 	return {snapshot, handleTransitionEnd};

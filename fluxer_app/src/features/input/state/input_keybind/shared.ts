@@ -3,7 +3,7 @@
 import {msg} from '@lingui/core/macro';
 
 export const SHOW_KEYBOARD_SHORTCUTS_LIST_DESCRIPTOR = msg({
-	message: 'Show keyboard shortcuts list',
+	message: 'Show keybind list',
 	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
 });
 export const EDIT_MESSAGE_DESCRIPTOR = msg({
@@ -81,6 +81,11 @@ export const TOGGLE_BETWEEN_LAST_COMMUNITY_AND_DMS_DESCRIPTOR = msg({
 export const SWITCH_TO_PREVIOUS_COMMUNITY_OR_DMS_DESCRIPTOR = msg({
 	message: 'Switch to previous community or DMs',
 	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
+});
+export const MOVE_BETWEEN_SECTIONS_DESCRIPTOR = msg({
+	message: 'Move between sections of the app',
+	comment:
+		'Keyboard shortcut action label shown in the shortcuts list and keybind editor. The sections are the community list, the channel list, your user area, the messages, the message composer and the member list. Keep short, sentence case.',
 });
 export const SWITCH_TO_NEXT_COMMUNITY_OR_DMS_DESCRIPTOR = msg({
 	message: 'Switch to next community or DMs',
@@ -176,6 +181,10 @@ export const MARK_ALL_INBOX_CHANNELS_AS_READ_DESCRIPTOR = msg({
 });
 export const TOGGLE_THE_MEMBER_LIST_OR_VOICE_CHAT_DESCRIPTOR = msg({
 	message: 'Toggle the member list or voice chat',
+	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
+});
+export const TOGGLE_THE_DOWNLOADS_PANEL_DESCRIPTOR = msg({
+	message: 'Toggle the downloads panel',
 	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
 });
 export const TOGGLE_THE_EMOJI_PICKER_DESCRIPTOR = msg({
@@ -311,8 +320,8 @@ export const COPY_MESSAGE_ID_DESCRIPTOR = msg({
 	message: 'Copy message ID',
 	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
 });
-export const TOGGLE_SAVED_MEDIA_DESCRIPTOR = msg({
-	message: 'Toggle saved media',
+export const TOGGLE_FAVORITES_DESCRIPTOR = msg({
+	message: 'Toggle Favorites',
 	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
 });
 export const SEND_VOICE_MESSAGE_DESCRIPTOR = msg({
@@ -341,6 +350,10 @@ export const TOGGLE_VOICE_ACTIVITY_DESCRIPTOR = msg({
 });
 export const TOGGLE_CAMERA_DESCRIPTOR = msg({
 	message: 'Toggle camera',
+	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
+});
+export const TOGGLE_SCREEN_SHARE_DESCRIPTOR = msg({
+	message: 'Toggle screen share',
 	comment: 'Keyboard shortcut action label shown in the shortcuts list and keybind editor. Keep short, sentence case.',
 });
 export const SWITCH_VOICE_CHANNEL_DESCRIPTOR = msg({

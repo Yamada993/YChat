@@ -2,7 +2,7 @@
 
 import * as NavigationCommands from '@app/features/navigation/commands/NavigationCommands';
 import * as VoiceCallLayoutCommands from '@app/features/voice/commands/VoiceCallLayoutCommands';
-import MediaEngine from '@app/features/voice/engine/MediaEngineFacade';
+import VoiceRuntime from '@app/features/voice/engine/VoiceRuntime';
 import {VoiceTrackSource} from '@app/features/voice/engine/VoiceTrackSource';
 import {buildVoiceParticipantIdentity} from '@app/features/voice/utils/VoiceParticipantIdentity';
 import {ME} from '@fluxer/constants/src/AppConstants';
@@ -13,10 +13,11 @@ export interface OpenAndWatchStreamParams {
 	channelId: string | null;
 	userId: string;
 	connectionId: string;
+	inputTimeStamp?: number;
 }
 
 export interface OpenAndWatchStreamActions {
-	startWatching: () => void;
+	startWatching: (inputTimeStamp?: number) => void;
 	markPending: () => void;
 }
 
@@ -27,7 +28,7 @@ function selectStreamChannel(guildId: string | null, channelId: string | null): 
 
 function isConnectedToStreamChannel(guildId: string | null, channelId: string | null): boolean {
 	if (!channelId) return false;
-	return MediaEngine.channelId === channelId && MediaEngine.guildId === (guildId ?? null);
+	return VoiceRuntime.channelId === channelId && VoiceRuntime.guildId === (guildId ?? null);
 }
 
 export function applyStreamWatchFocus(params: {
@@ -41,10 +42,10 @@ export function applyStreamWatchFocus(params: {
 }
 
 export function openAndWatchStream(params: OpenAndWatchStreamParams, actions: OpenAndWatchStreamActions): void {
-	const {streamKey, guildId, channelId, userId, connectionId} = params;
+	const {streamKey, guildId, channelId, userId, connectionId, inputTimeStamp} = params;
 	if (!streamKey || !userId || !connectionId) return;
 	const participantIdentity = buildVoiceParticipantIdentity(userId, connectionId);
-	actions.startWatching();
+	actions.startWatching(inputTimeStamp);
 	if (isConnectedToStreamChannel(guildId, channelId)) {
 		applyStreamWatchFocus({participantIdentity, guildId, channelId});
 		return;

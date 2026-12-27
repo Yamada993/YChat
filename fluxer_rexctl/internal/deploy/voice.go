@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fluxerapp/fluxer/fluxer_rexctl/internal/adminapi"
 	"github.com/fluxerapp/fluxer/fluxer_rexctl/internal/engine"
+	"github.com/fluxerapp/fluxer/fluxer_rexctl/internal/host"
 	"github.com/fluxerapp/fluxer/fluxer_rexctl/internal/instance"
 	"github.com/fluxerapp/fluxer/fluxer_rexctl/internal/settings"
 	"github.com/fluxerapp/fluxer/fluxer_rexctl/internal/stack"
@@ -41,10 +44,73 @@ func BundledVoiceServerID(inst *instance.Instance) string {
 	return DefaultVoiceRegion(inst) + "-server-1"
 }
 
+func BundledVoiceServer(inst *instance.Instance) *instance.VoiceServer {
+	id := BundledVoiceServerID(inst)
+	if id == "" {
+		return nil
+	}
+	port := func(key string, fallback int) int {
+		if n, err := strconv.Atoi(strings.TrimSpace(inst.State.Settings[key])); err == nil && n > 0 {
+			return n
+		}
+		return fallback
+	}
+	return &instance.VoiceServer{
+		ID:       id,
+		Region:   DefaultVoiceRegion(inst),
+		Endpoint: voice.WSOrigin(inst.Origin()) + "/livekit",
+		Key:      inst.Setting("LIVEKIT_API_KEY"),
+		Secret:   inst.Setting("LIVEKIT_API_SECRET"),
+		TCPPort:  port(settings.VoiceTCPPort, voice.FirstTCPPort),
+		UDPPort:  port(settings.VoiceUDPPort, voice.FirstUDPPort),
+		NodeIP:   strings.TrimSpace(inst.State.Settings[settings.VoicePublicIP]),
+		Edge:     voice.EdgeInstance,
+		Webhook:  "Fluxer's API",
+	}
+}
+
 const (
 	VoiceStartTimeout = 3 * time.Minute
-	VoiceStopTimeout  = 30 * time.Second
+	LiveKitStop       = 30 * time.Second
+	FluxerVoiceStop   = host.VoiceEvacuation + 30*time.Second
+	DrainNowTimeout   = 30 * time.Second
 )
+
+func InstanceFluxerVoiceStop(inst *instance.Instance) time.Duration {
+	if inst == nil || !inst.State.HasFluxerVoice() {
+		return 0
+	}
+	return FluxerVoiceStop
+}
+
+func VoiceStopTimeout(srv *instance.VoiceServer) time.Duration {
+	if srv.FluxerVoice() {
+		return FluxerVoiceStop
+	}
+	return LiveKitStop
+}
+
+func StopVoiceServer(ctx context.Context, e *engine.Engine, inst *instance.Instance, srv *instance.VoiceServer) error {
+	return VoiceProject(e, inst, srv).StopWithin(context.WithoutCancel(ctx), VoiceStopTimeout(srv))
+}
+
+func DownVoiceServer(ctx context.Context, e *engine.Engine, srv *instance.VoiceServer, volumes bool) error {
+	return e.Named(srv.Project, "").DownWithin(context.WithoutCancel(ctx), volumes, VoiceStopTimeout(srv))
+}
+
+func DrainVoiceNow(ctx context.Context, e *engine.Engine, srv *instance.VoiceServer) error {
+	if !srv.FluxerVoice() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DrainNowTimeout)
+	defer cancel()
+	argv, env := voice.ComposeDrainNow()
+	err := e.Named(srv.Project, "").Exec(ctx, srv.Service(), engine.ExecOptions{Env: env}, argv...)
+	if errors.Is(err, engine.ErrNotRunning) {
+		return nil
+	}
+	return err
+}
 
 func VoiceEnv(inst *instance.Instance, srv *instance.VoiceServer) voice.Env {
 	env := voice.Env{
@@ -63,6 +129,18 @@ func VoiceEnv(inst *instance.Instance, srv *instance.VoiceServer) voice.Env {
 		Image:       srv.Image,
 		Memory:      srv.Memory,
 		TurnServers: srv.Turn,
+		Engine:      srv.Engine,
+		Region:      srv.Region,
+		Endpoint:    srv.Endpoint,
+		MediaHost:   srv.MediaHost,
+		EventsURL:   srv.Events,
+		NodeURL:     srv.NodeURL,
+		AdminPort:   srv.AdminPort,
+		Compose:     inst.State.Runtime == instance.RuntimeCompose,
+	}
+	if srv.FluxerVoice() {
+		env.MetricsToken = srv.Metrics
+		return env
 	}
 	if !inst.State.IsVoice() {
 		env.StunPrimary = inst.Setting("FLUXER_LIVEKIT_STUN_PRIMARY")
@@ -74,6 +152,14 @@ func VoiceEnv(inst *instance.Instance, srv *instance.VoiceServer) voice.Env {
 }
 
 func VoiceSpec(inst *instance.Instance, srv *instance.VoiceServer) engine.Spec {
+	if srv.FluxerVoice() {
+		return engine.Spec{
+			Name:  srv.Project,
+			Dir:   voice.ServerDir(inst.Dir, srv.ID),
+			Files: []string{voice.FluxerVoiceComposeFile},
+			Env:   VoiceEnv(inst, srv).FluxerVoiceComposeValues(srv.Image),
+		}
+	}
 	files := []string{voice.ComposeFile}
 	if srv.HTTPPort > 0 {
 		files = append(files, voice.HTTPComposeFile)
@@ -84,6 +170,44 @@ func VoiceSpec(inst *instance.Instance, srv *instance.VoiceServer) engine.Spec {
 		Files: files,
 		Env:   VoiceEnv(inst, srv).Values(),
 	}
+}
+
+func VoiceProbeTarget(inst *instance.Instance, srv *instance.VoiceServer) (string, string) {
+	switch {
+	case srv.Edge == voice.EdgeNone:
+		return voice.LocalBase(srv.HTTPBind, srv.HTTPPort), ""
+	case inst.State.IsVoice():
+		return voice.HTTPBase(srv.Endpoint), "127.0.0.1:443"
+	}
+	return voice.InstanceEdge(srv.Endpoint, inst.State.Settings[settings.EdgeMode], inst.Setting("FLUXER_HTTPS_PORT"), edgeBind(inst), inst.Setting(settings.EdgeListenVar))
+}
+
+func edgeBind(inst *instance.Instance) string {
+	bind := strings.TrimSpace(inst.State.Settings[settings.EdgeBind])
+	if bind == "" {
+		bind = strings.TrimSpace(inst.Setting("FLUXER_EDGE_BIND"))
+	}
+	if bind == "" && inst.State.RunsFluxerd() {
+		return settings.DefaultBind
+	}
+	if v, err := settings.NormaliseBind(bind); err == nil {
+		return v
+	}
+	return bind
+}
+
+func IPv6EngineText(e *engine.Engine) string {
+	switch {
+	case e.Kind != engine.Docker:
+		return fmt.Sprintf("voice servers on IPv6 need Docker %s or later, and this machine runs %s", engine.MinDockerIPv6, e.Kind)
+	case e.Rootless:
+		return "voice servers on IPv6 need rootful Docker, and this machine runs Docker rootless"
+	}
+	return fmt.Sprintf("voice servers on IPv6 need Docker %s or later, and this machine runs Docker %s", engine.MinDockerIPv6, e.Version)
+}
+
+func VoiceProject(e *engine.Engine, inst *instance.Instance, srv *instance.VoiceServer) *engine.Project {
+	return e.Named(srv.Project, voice.ServerDir(inst.Dir, srv.ID))
 }
 
 func StaleVoiceEndpoints(inst *instance.Instance) []string {
@@ -108,7 +232,12 @@ func MoveVoiceEndpoints(ctx context.Context, api *adminapi.Client, inst *instanc
 			continue
 		}
 		endpoint := base + voice.Path(srv.ID)
-		if _, err := api.UpdateVoiceServer(ctx, srv.Region, srv.ID, adminapi.UpdateVoiceServerRequestBody{Endpoint: &endpoint}); err != nil {
+		body := adminapi.UpdateVoiceServerRequestBody{Endpoint: &endpoint}
+		if srv.FluxerVoice() {
+			origin := voice.MediaOrigin(endpoint, srv.MediaHost, srv.UDPPort)
+			body.MediaOrigin = &origin
+		}
+		if _, err := api.UpdateVoiceServer(ctx, srv.Region, srv.ID, body); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", srv.ID, err))
 			continue
 		}
@@ -132,8 +261,11 @@ var (
 	downInstance = func(ctx context.Context, e *engine.Engine, inst *instance.Instance) error {
 		return e.Named(inst.Project(), inst.Dir).Down(context.WithoutCancel(ctx), false)
 	}
-	stopVoice = func(ctx context.Context, e *engine.Engine, v AttachedVoice) error {
-		return e.Named(v.Server.Project, "").DownWithin(ctx, false, VoiceStopTimeout)
+	stopVoice = func(ctx context.Context, e *engine.Engine, v AttachedVoice, onEvent func(engine.Event)) error {
+		if err := DrainVoiceNow(ctx, e, &v.Server); err != nil && onEvent != nil {
+			onEvent(engine.Event{ID: v.Server.ID, Text: fmt.Sprintf("couldn't end its calls at once (%v). It drains as it stops.", err)})
+		}
+		return DownVoiceServer(ctx, e, &v.Server, false)
 	}
 	startVoice = func(ctx context.Context, e *engine.Engine, v AttachedVoice) error {
 		p, err := e.Load(ctx, VoiceSpec(v.Owner, &v.Server))
@@ -145,7 +277,7 @@ var (
 )
 
 func VoiceOnNetwork(inst *instance.Instance) []AttachedVoice {
-	network := inst.Project() + "_fluxer"
+	network := inst.Network()
 	var out []AttachedVoice
 	add := func(owner *instance.Instance) {
 		for _, srv := range owner.State.Voice {
@@ -166,14 +298,36 @@ func VoiceOnNetwork(inst *instance.Instance) []AttachedVoice {
 	return out
 }
 
-func detachVoice(ctx context.Context, e *engine.Engine, inst *instance.Instance) ([]AttachedVoice, error) {
+func detachVoice(ctx context.Context, e *engine.Engine, inst *instance.Instance, onEvent func(engine.Event)) ([]AttachedVoice, error) {
 	servers := VoiceOnNetwork(inst)
 	bg := context.WithoutCancel(ctx)
-	for i, v := range servers {
-		if err := stopVoice(bg, e, v); err != nil {
-			attachVoice(ctx, e, servers[:i])
-			return nil, fmt.Errorf("deploy: stopping voice server %s: %w", v.Server.ID, err)
+	if !inst.State.HasFluxerVoice() {
+		for i, v := range servers {
+			if err := stopVoice(bg, e, v, onEvent); err != nil {
+				attachVoice(ctx, e, servers[:i])
+				return nil, fmt.Errorf("deploy: stopping voice server %s: %w", v.Server.ID, err)
+			}
 		}
+		return servers, nil
+	}
+	errs := make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i := range servers {
+		wg.Go(func() { errs[i] = stopVoice(bg, e, servers[i], onEvent) })
+	}
+	wg.Wait()
+	var stopped []AttachedVoice
+	var failed []error
+	for i, err := range errs {
+		if err != nil {
+			failed = append(failed, fmt.Errorf("deploy: stopping voice server %s: %w", servers[i].Server.ID, err))
+			continue
+		}
+		stopped = append(stopped, servers[i])
+	}
+	if len(failed) > 0 {
+		attachVoice(ctx, e, stopped)
+		return nil, errors.Join(failed...)
 	}
 	return servers, nil
 }

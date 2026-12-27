@@ -12,11 +12,18 @@ import {
 	setupSyncStripeWebhookWorker,
 } from '@app/api/stripe/tests/StripeWebhookTestUtils';
 import {type ApiTestHarness, createApiTestHarness} from '@app/api/test/ApiTestHarness';
+import {NoopLogger} from '@app/api/test/mocks/NoopLogger';
 import {createStripeApiHandlers} from '@app/api/test/msw/handlers/StripeApiHandlers';
 import {server} from '@app/api/test/msw/server';
 import {UserRepository} from '@app/api/user/repositories/UserRepository';
 import {PremiumFlags, UserFlags, UserPremiumTypes} from '@fluxer/constants/src/UserConstants';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, test} from 'vitest';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi} from 'vitest';
+
+const loggerError = vi.spyOn(NoopLogger.prototype, 'error');
+
+afterAll(() => {
+	loggerError.mockRestore();
+});
 
 describe('Stripe Webhook Early Fraud Warning', () => {
 	let harness: ApiTestHarness;
@@ -59,10 +66,11 @@ describe('Stripe Webhook Early Fraud Warning', () => {
 		});
 		return account;
 	}
-	test('refunds, reports, blocks the card, cancels subscription, and limits purchases pending review for actionable fraud warnings', async () => {
+	test('refunds, reports, blocks the card, cancels the subscription the payment paid for, and limits purchases pending review', async () => {
 		const chargeId = 'ch_test_efw_full';
 		const customerId = 'cus_test_efw_full';
-		const paymentIntentId = 'pi_test_efw_full';
+		const invoiceId = 'in_test_efw_full';
+		const paymentIntentId = `pi_${invoiceId}`;
 		const subscriptionId = 'sub_test_efw_full';
 		const billingEmail = 'fraudster@example.com';
 		const cardFingerprint = 'fp_test_efw_full';
@@ -77,6 +85,8 @@ describe('Stripe Webhook Early Fraud Warning', () => {
 					},
 				},
 			},
+			invoices: {[invoiceId]: {customer: customerId, subscriptionId}},
+			subscriptions: {[subscriptionId]: {customer: customerId, latest_invoice: invoiceId}},
 		});
 		server.use(...stripeHandlers.handlers);
 		const account = await createDirectPurchaseUser({
@@ -123,7 +133,6 @@ describe('Stripe Webhook Early Fraud Warning', () => {
 		expect(updatedUser!.flags & UserFlags.DISABLED).toBe(0n);
 		expect(updatedUser!.pendingDeletionAt).toBeNull();
 		expect(updatedUser!.premiumFlags & PremiumFlags.PURCHASE_DISABLED).toBe(PremiumFlags.PURCHASE_DISABLED);
-		expect(updatedUser!.stripeSubscriptionId).toBeNull();
 		expect(await oauthTokens.getAccessToken(`access-${account.userId}`)).not.toBeNull();
 		expect(await oauthTokens.listRefreshTokensForUser(accountUserId)).toHaveLength(1);
 		expect(stripeHandlers.spies.retrievedCharges).toEqual([chargeId]);
@@ -153,6 +162,76 @@ describe('Stripe Webhook Early Fraud Warning', () => {
 		expect(email?.metadata.effects).toContain('until a person on our team reviews this');
 		expect(JSON.stringify(email)).not.toContain('made_with_stolen_card');
 		expect(JSON.stringify(email)).not.toContain(chargeId);
+	});
+	test('cancels the subscription a flagged payment paid for when the checkout webhook has not linked it yet', async () => {
+		const customerId = 'cus_test_efw_race';
+		const invoiceId = 'in_test_efw_race';
+		const paymentIntentId = `pi_${invoiceId}`;
+		const chargeId = `ch_${paymentIntentId}`;
+		const subscriptionId = 'sub_test_efw_race';
+		const stripeHandlers = createStripeApiHandlers({
+			charges: {[chargeId]: {customer: customerId, payment_intent: paymentIntentId}},
+			invoices: {[invoiceId]: {customer: customerId, subscriptionId}},
+			subscriptions: {[subscriptionId]: {customer: customerId, latest_invoice: invoiceId}},
+		});
+		server.use(...stripeHandlers.handlers);
+		const account = await createTestUserWithPremium(harness, UserPremiumTypes.NONE, {stripeCustomerId: customerId});
+		await sendStripeWebhook(harness, {
+			type: 'radar.early_fraud_warning.created',
+			data: {
+				object: {
+					actionable: true,
+					charge: chargeId,
+					created: Math.floor(Date.now() / 1000),
+					fraud_type: 'made_with_stolen_card',
+					id: 'issfr_test_race',
+					livemode: false,
+					object: 'radar.early_fraud_warning',
+					payment_intent: paymentIntentId,
+				},
+			},
+		});
+		expect(stripeHandlers.spies.cancelledSubscriptions).toEqual([subscriptionId]);
+		expect(stripeHandlers.spies.createdRefunds).toHaveLength(1);
+		const user = await new UserRepository().findUnique(createUserID(BigInt(account.userId)));
+		expect(user!.premiumFlags & PremiumFlags.PURCHASE_DISABLED).toBe(PremiumFlags.PURCHASE_DISABLED);
+	});
+	test('leaves the subscription running when the flagged payment paid for an earlier period', async () => {
+		const customerId = 'cus_test_efw_older';
+		const invoiceId = 'in_test_efw_older';
+		const paymentIntentId = `pi_${invoiceId}`;
+		const chargeId = `ch_${paymentIntentId}`;
+		const subscriptionId = 'sub_test_efw_older';
+		const stripeHandlers = createStripeApiHandlers({
+			charges: {[chargeId]: {customer: customerId, payment_intent: paymentIntentId}},
+			invoices: {
+				[invoiceId]: {customer: customerId, subscriptionId},
+				in_test_efw_current: {customer: customerId, subscriptionId},
+			},
+			subscriptions: {[subscriptionId]: {customer: customerId, latest_invoice: 'in_test_efw_current'}},
+		});
+		server.use(...stripeHandlers.handlers);
+		const account = await createDirectPurchaseUser({customerId, paymentIntentId, subscriptionId});
+		await sendStripeWebhook(harness, {
+			type: 'radar.early_fraud_warning.created',
+			data: {
+				object: {
+					actionable: true,
+					charge: chargeId,
+					created: Math.floor(Date.now() / 1000),
+					fraud_type: 'made_with_stolen_card',
+					id: 'issfr_test_older',
+					livemode: false,
+					object: 'radar.early_fraud_warning',
+					payment_intent: paymentIntentId,
+				},
+			},
+		});
+		expect(stripeHandlers.spies.createdRefunds).toHaveLength(1);
+		expect(stripeHandlers.spies.cancelledSubscriptions).toHaveLength(0);
+		const user = await new UserRepository().findUnique(createUserID(BigInt(account.userId)));
+		expect(user!.stripeSubscriptionId).toBe(subscriptionId);
+		expect(user!.premiumFlags & PremiumFlags.PURCHASE_DISABLED).toBe(PremiumFlags.PURCHASE_DISABLED);
 	});
 	test('does nothing for non-actionable early fraud warnings', async () => {
 		const chargeId = 'ch_test_efw_noop';
@@ -201,7 +280,8 @@ describe('Stripe Webhook Early Fraud Warning', () => {
 	test('does not record a second limit when a chargeback follows the same fraud warning', async () => {
 		const chargeId = 'ch_test_efw_duplicate';
 		const customerId = 'cus_test_efw_duplicate';
-		const paymentIntentId = 'pi_test_efw_duplicate';
+		const invoiceId = 'in_test_efw_duplicate';
+		const paymentIntentId = `pi_${invoiceId}`;
 		const subscriptionId = 'sub_test_efw_duplicate';
 		const stripeHandlers = createStripeApiHandlers({
 			charges: {
@@ -210,6 +290,8 @@ describe('Stripe Webhook Early Fraud Warning', () => {
 					payment_intent: paymentIntentId,
 				},
 			},
+			invoices: {[invoiceId]: {customer: customerId, subscriptionId}},
+			subscriptions: {[subscriptionId]: {customer: customerId, latest_invoice: invoiceId}},
 		});
 		server.use(...stripeHandlers.handlers);
 		const account = await createDirectPurchaseUser({

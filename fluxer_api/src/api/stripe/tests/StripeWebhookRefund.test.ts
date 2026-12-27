@@ -88,7 +88,7 @@ describe('Stripe Webhook Refund', () => {
 			useRefundListHandler(chargeId);
 			await sendStripeWebhook(harness, {
 				type: 'charge.refunded',
-				data: {object: {id: chargeId, payment_intent: paymentIntentId, amount_refunded: 2500}},
+				data: {object: {id: chargeId, payment_intent: paymentIntentId, amount_refunded: 2500, refunded: true}},
 			});
 			const updatedUser = await userRepository.findUnique(userId);
 			expect(updatedUser!.lastRefundAt).toBeNull();
@@ -119,6 +119,7 @@ describe('Stripe Webhook Refund', () => {
 						id: chargeId,
 						payment_intent: paymentIntentId,
 						amount_refunded: 2400,
+						refunded: true,
 						refunds: {object: 'list', has_more: false, url: `/v1/charges/${chargeId}/refunds`, data: refunds},
 					},
 				},
@@ -126,37 +127,6 @@ describe('Stripe Webhook Refund', () => {
 			const updatedUser = await userRepository.findUnique(userId);
 			expect(updatedUser!.lastRefundAt).toEqual(earlierRefundAt);
 			expect(updatedUser!.premiumFlags & PremiumFlags.PURCHASE_DISABLED).toBe(0);
-		});
-		test('skips premium action for donation customer refund', async () => {
-			const donationCustomerId = 'cus_test_donation_refund';
-			const {DonationRepository} = await import('@app/api/donation/DonationRepository');
-			const donationRepository = new DonationRepository();
-			await donationRepository.createDonor({
-				email: 'donor-refund-test@example.com',
-				stripeCustomerId: donationCustomerId,
-				businessName: null,
-				taxId: null,
-				taxIdType: null,
-				stripeSubscriptionId: null,
-				subscriptionAmountCents: null,
-				subscriptionCurrency: null,
-				subscriptionInterval: null,
-				subscriptionCurrentPeriodEnd: null,
-				subscriptionCancelAt: null,
-			});
-			useRefundListHandler('ch_test_refund_donation_101');
-			const result = await sendStripeWebhook(harness, {
-				type: 'charge.refunded',
-				data: {
-					object: {
-						id: 'ch_test_refund_donation_101',
-						payment_intent: 'pi_test_donation_not_indexed_101',
-						customer: donationCustomerId,
-						amount_refunded: 2500,
-					},
-				},
-			});
-			expect(result.received).toBe(true);
 		});
 		test('handles gift refund when redeemer has stripe_customer_id but no active subscription', async () => {
 			const purchaser = await createTestAccount(harness);
@@ -200,6 +170,7 @@ describe('Stripe Webhook Refund', () => {
 						id: 'ch_test_refund_stripe_cus_only',
 						payment_intent: 'pi_test_gift_refund_stripe_cus',
 						amount_refunded: 2500,
+						refunded: true,
 					},
 				},
 			});
@@ -239,6 +210,7 @@ describe('Stripe Webhook Refund', () => {
 						id: 'ch_test_refund_gift_override_123',
 						payment_intent: 'pi_test_gift_refund_override',
 						amount_refunded: 2500,
+						refunded: true,
 					},
 				},
 			});
@@ -249,93 +221,40 @@ describe('Stripe Webhook Refund', () => {
 				.execute();
 			expect(updatedRedeemer.premium_type).toBe(UserPremiumTypes.LIFETIME);
 		});
-	});
-	describe('refund.updated', () => {
-		test('finalizes self-serve cooldown and cancels the subscription once the refund is confirmed succeeded', async () => {
-			const account = await createTestAccount(harness);
-			const userId = createUserID(BigInt(account.userId));
+		test('keeps a gift code after a partial refund and revokes it once the whole charge is refunded', async () => {
+			const purchaser = await createTestAccount(harness);
 			const userRepository = new UserRepository();
-			const subscriptionId = 'sub_test_webhook_finalize';
-			const refundCreated = Math.floor(Date.now() / 1000) - 120;
-			await userRepository.patchUpsert(
-				userId,
-				{stripe_subscription_id: subscriptionId},
-				(await userRepository.findUnique(userId))!.toRow(),
-			);
-			server.use(
-				http.delete('https://api.stripe.com/v1/subscriptions/:id', ({params}) =>
-					HttpResponse.json({id: params.id, object: 'subscription', status: 'canceled'}),
-				),
-			);
-			await sendStripeWebhook(harness, {
-				type: 'refund.updated',
+			await userRepository.createGiftCode({
+				code: 'GIFT_PARTIAL_REFUND',
+				duration_months: null,
+				duration_type: 'months',
+				duration_quantity: 12,
+				created_at: new Date(),
+				created_by_user_id: createUserID(BigInt(purchaser.userId)),
+				redeemed_at: null,
+				redeemed_by_user_id: null,
+				stripe_payment_intent_id: 'pi_test_gift_partial_refund',
+				visionary_sequence_number: null,
+				checkout_session_id: null,
+				version: 1,
+			});
+			useRefundListHandler('ch_test_gift_partial_refund');
+			const refundEvent = (amountRefunded: number, refunded: boolean) => ({
+				type: 'charge.refunded',
 				data: {
 					object: {
-						id: 'pyr_test_webhook_finalize',
-						status: 'succeeded',
-						created: refundCreated,
-						amount: 2499,
-						currency: 'brl',
-						metadata: {
-							refund_kind: 'self_serve',
-							user_id: account.userId.toString(),
-							invoice_id: 'in_test_webhook_finalize',
-							subscription_id: subscriptionId,
-						},
+						id: 'ch_test_gift_partial_refund',
+						payment_intent: 'pi_test_gift_partial_refund',
+						amount: 4999,
+						amount_refunded: amountRefunded,
+						refunded,
 					},
 				},
 			});
-			const updatedUser = await userRepository.findUnique(userId);
-			expect(updatedUser!.lastRefundAt!.getTime()).toBe(refundCreated * 1000);
-		});
-		test('does not finalize cooldown while the refund is still pending', async () => {
-			const account = await createTestAccount(harness);
-			const userId = createUserID(BigInt(account.userId));
-			const userRepository = new UserRepository();
-			await sendStripeWebhook(harness, {
-				type: 'refund.updated',
-				data: {
-					object: {
-						id: 'pyr_test_webhook_pending',
-						status: 'pending',
-						amount: 2499,
-						currency: 'brl',
-						metadata: {
-							refund_kind: 'self_serve',
-							user_id: account.userId.toString(),
-							invoice_id: 'in_test_webhook_pending',
-						},
-					},
-				},
-			});
-			const updatedUser = await userRepository.findUnique(userId);
-			expect(updatedUser!.lastRefundAt).toBeNull();
-		});
-	});
-	describe('refund.failed', () => {
-		test('does not finalize cooldown when the refund ultimately fails', async () => {
-			const account = await createTestAccount(harness);
-			const userId = createUserID(BigInt(account.userId));
-			const userRepository = new UserRepository();
-			await sendStripeWebhook(harness, {
-				type: 'refund.failed',
-				data: {
-					object: {
-						id: 'pyr_test_webhook_failed',
-						status: 'failed',
-						failure_reason: 'unknown',
-						amount: 2499,
-						currency: 'brl',
-						metadata: {
-							refund_kind: 'self_serve',
-							user_id: account.userId.toString(),
-							invoice_id: 'in_test_webhook_failed',
-						},
-					},
-				},
-			});
-			const updatedUser = await userRepository.findUnique(userId);
-			expect(updatedUser!.lastRefundAt).toBeNull();
+			await sendStripeWebhook(harness, refundEvent(100, false));
+			expect((await userRepository.findGiftCode('GIFT_PARTIAL_REFUND'))?.revokedAt ?? null).toBeNull();
+			await sendStripeWebhook(harness, refundEvent(4999, true));
+			expect((await userRepository.findGiftCode('GIFT_PARTIAL_REFUND'))?.revokedAt).not.toBeNull();
 		});
 	});
 });

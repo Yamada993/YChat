@@ -26,7 +26,7 @@ A registration is Web Push when `token` is an endpoint URL sent with both keys, 
 | `ios_apns_voip` | Apple PushKit, for incoming calls on iOS |
 | `android_unified_push` | UnifiedPush |
 
-`android_unified_push` and `ios_apns_voip` only accept Web Push. An iOS device that answers calls registers both `ios_apns` and `ios_apns_voip`, each with its own key pair.
+`android_unified_push` and `ios_apns_voip` only accept Web Push. An iOS device that receives calls registers both `ios_apns` and `ios_apns_voip`, each with its own key pair.
 
 ## Device registration object
 
@@ -36,7 +36,7 @@ A registration is Web Push when `token` is an endpoint URL sent with both keys, 
 | --- | --- | --- |
 | device_id | string | The registration ID, 32 lowercase hexadecimal characters |
 
-Registering again with the same `platform`, `app_id`, `provider_environment` and `token` replaces the registration and returns the same `device_id`.
+Registering again with the same `platform`, `app_id`, `provider_environment` and `token` replaces the registration but keeps its `device_id` unchanged.
 
 ## Register mobile push device
 
@@ -56,7 +56,7 @@ Stores a push registration and returns its [device registration](#device-registr
 | provider_environment? | string | `production` or `development`, used by APNs only |
 | user_agent? | string | A user agent string describing the device (1-1024 characters) |
 
-When `provider_environment` is omitted, it defaults to `production` on `ios_apns` and `ios_apns_voip` and stays empty on other platforms. To get thread and forum [new post](/http-api/forums/#new-post-notifications) notifications on this device, send the [`channel_threads` client capability](/http-api/threads/#client-capability) with the request.
+When `provider_environment` is omitted, it defaults to `production` on `ios_apns` and `ios_apns_voip` and stays empty on other platforms. To get thread and forum [new post](/http-api/forums/#new-post-notifications) notifications on this device, send the request with the [`channel_threads` client capability](/http-api/threads/#client-capability).
 
 ### Response
 
@@ -97,26 +97,189 @@ Removes the registration that matches `platform`, `token`, `app_id` and `provide
 
 The rate limit is 40 requests per minute, on the `user:push:unsubscribe` bucket.
 
+## Mobile device object
+
+### Structure
+
+| Field | Type | Description |
+| --- | --- | --- |
+| device_id | string | The registration ID |
+| platform | string | The [platform](#registration-formats) |
+| app_id | ?string | The client build sent at registration |
+| provider_environment | ?string | The APNs environment, null on other platforms |
+| user_agent | ?string | The user agent sent at registration |
+
+## List mobile push devices
+
+<RouteHeader method="GET" path="/v1/users/@me/mobile-devices" />
+
+Returns every mobile registration on the account. Browser subscriptions are left out.
+
+### Response body
+
+| Field | Type | Description |
+| --- | --- | --- |
+| devices | array[[mobile device](#mobile-device-object) object] | The registrations |
+
+### Response
+
+| Status | Body | Condition |
+| --- | --- | --- |
+| 200 | response body | Always |
+
+The rate limit is 40 requests per 10 seconds, on the `user:push:list` bucket.
+
+## Delete mobile push device
+
+<RouteHeader method="DELETE" path="/v1/users/@me/mobile-devices/{device_id}" />
+
+Removes the registration with this `device_id`, and returns 200 even when none matches.
+
+### Response body
+
+| Field | Type | Description |
+| --- | --- | --- |
+| success | boolean | Always `true` |
+
+### Response
+
+| Status | Body | Condition |
+| --- | --- | --- |
+| 200 | response body | The registration was removed, or there was none |
+
+The rate limit is 40 requests per minute, on the `user:push:unsubscribe` bucket.
+
+## Browser push subscriptions
+
+A browser registers the [PushSubscription](https://developer.mozilla.org/en-US/docs/Web/API/PushSubscription) it gets from the Push API. The subscription ID comes from the endpoint, so subscribing again with the same endpoint replaces the subscription. An account keeps at most 100 push registrations across browsers and devices. Past that, a new one removes earlier registrations, starting with the ones from the same session.
+
+## Push subscription object
+
+### Structure
+
+| Field | Type | Description |
+| --- | --- | --- |
+| subscription_id | string | The subscription ID |
+| user_agent | ?string | The user agent sent when subscribing |
+
+## Push subscription keys object
+
+### Structure
+
+| Field | Type | Description |
+| --- | --- | --- |
+| p256dh | string | The base64url P-256 public key (1-256 characters) |
+| auth | string | The base64url auth secret (1-256 characters) |
+
+## Subscribe to push notifications
+
+<RouteHeader method="POST" path="/v1/users/@me/push/subscribe" />
+
+Stores a browser subscription and returns its ID. To get thread and forum [new post](/http-api/forums/#new-post-notifications) notifications, send the request with the [`channel_threads` client capability](/http-api/threads/#client-capability).
+
+### JSON body
+
+| Field | Type | Description |
+| --- | --- | --- |
+| endpoint | string | The subscription endpoint URL, an `https` URL on a public host |
+| keys | [push subscription keys](#push-subscription-keys-object) object | The subscription keys |
+| user_agent? | string | A user agent string describing the browser (1-1024 characters) |
+| installed_app? | boolean | Whether the client runs as an installed web app |
+
+### Response body
+
+| Field | Type | Description |
+| --- | --- | --- |
+| subscription_id | string | The subscription ID |
+
+### Response
+
+| Status | Body | Condition |
+| --- | --- | --- |
+| 200 | response body | The subscription was stored |
+| 400 | [error response](/http-api/#error-response) | `URL_NOT_PUBLICLY_ROUTABLE` on `endpoint` when the endpoint is a private or reserved address |
+
+The rate limit is 20 requests per minute, on the `user:push:subscribe` bucket.
+
+## Rotate a push subscription
+
+<RouteHeader method="POST" path="/v1/users/@me/push/rotate" />
+
+Replaces the subscription for `old_endpoint` with one for `endpoint`. Call it from the service worker's [`pushsubscriptionchange`](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerGlobalScope/pushsubscriptionchange_event) event.
+
+### JSON body
+
+| Field | Type | Description |
+| --- | --- | --- |
+| old_endpoint | string | The endpoint the browser replaced |
+| endpoint | string | The new endpoint URL, an `https` URL on a public host |
+| keys | [push subscription keys](#push-subscription-keys-object) object | The keys of the new subscription |
+| user_agent? | string | A user agent string describing the browser (1-1024 characters) |
+| installed_app? | boolean | Whether the client runs as an installed web app |
+
+The response and rate limit are the same as [Subscribe to push notifications](#subscribe-to-push-notifications).
+
+## List push subscriptions
+
+<RouteHeader method="GET" path="/v1/users/@me/push/subscriptions" />
+
+Returns the account's browser subscriptions. Mobile registrations are left out.
+
+### Response body
+
+| Field | Type | Description |
+| --- | --- | --- |
+| subscriptions | array[[push subscription](#push-subscription-object) object] | The subscriptions |
+
+### Response
+
+| Status | Body | Condition |
+| --- | --- | --- |
+| 200 | response body | Always |
+
+The rate limit is 40 requests per 10 seconds, on the `user:push:list` bucket.
+
+## Unsubscribe from push notifications
+
+<RouteHeader method="DELETE" path="/v1/users/@me/push/subscriptions/{subscription_id}" />
+
+Removes the subscription, and returns 200 even when none matches.
+
+### Response body
+
+| Field | Type | Description |
+| --- | --- | --- |
+| success | boolean | Always `true` |
+
+### Response
+
+| Status | Body | Condition |
+| --- | --- | --- |
+| 200 | response body | The subscription was removed, or there was none |
+
+The rate limit is 40 requests per minute, on the `user:push:unsubscribe` bucket.
+
 ## Handling an incoming push
 
-Fluxer posts one `aes128gcm` record to a Web Push endpoint for each notification. A raw registration gets an unencrypted APNs or FCM message instead. A record has at most 2713 bytes of JSON. When a notification is too large, Fluxer leaves out media and icons and shortens the body text, and your client has to handle those fields being missing.
+Fluxer posts one `aes128gcm` record to a Web Push endpoint for each notification. A raw registration gets an unencrypted APNs or FCM message instead, with the title "Fluxer", the body "New message", the badge count and only the ids needed to open the channel. A record has at most 2713 bytes of JSON. When a notification is too large, Fluxer leaves out media and icons and shortens the body text, and your client has to handle those fields being missing.
 
 Fluxer sets these Web Push headers on each record.
 
 | Header | Value |
 | --- | --- |
-| TTL | `86400` on a notification and a clear, and `0` on a call ring |
-| Urgency | `high` on a notification and a call ring, and `low` on a clear |
+| TTL | `86400` on a notification and a clear, and `0` on a call ring and a ring cancel |
+| Urgency | `high` on a notification, a call ring and a ring cancel, and `low` on a clear |
 
 Each payload is one of these kinds.
 
-| Kind | How to recognize it | What to do |
+| Kind | How to recognise it | What to do |
 | --- | --- | --- |
 | Notification | Any other payload | Show it, using `title`, `body`, `icon` and `image_url`, and open `data.url` when tapped |
 | Clear | Top-level `type` is `notification_clear` and `action` is `clear_channel` | Dismiss what you showed for `data.channel_id` |
-| Call ring | Top-level `type` is `call_ring` | See [Call ring](#call-ring) |
+| Call ring | Top-level `type` is `call_ring` | Ring, using the [call ring fields](#call-ring) under `data` |
+| Ring cancel | Top-level `type` is `call_ring_cancel` | Stop the ring for `data.message_id` in `data.channel_id` |
 
-When an endpoint answers 404 or 410, Fluxer removes the registration. It retries a 429 or 5xx response and keeps the registration.
+When an endpoint returns 404 or 410, Fluxer removes the registration. It retries a 429 or 5xx response and keeps the registration.
 
 ### Call ring
 
@@ -134,11 +297,23 @@ Only `ios_apns_voip` registrations and Web Push `android_fcm` registrations get 
 | caller_name? | string | The name to show for the caller |
 | caller_avatar_url? | string | An image URL for the caller |
 
-`caller_id` and `caller_name` are sent together or not at all, and `caller_avatar_url` can be missing even when they are present. Ring until `expires_at_ms` even when they are missing. Fluxer sends no push when a call ends, and your client learns that from the Gateway connection.
+`caller_id` and `caller_name` are sent together or not at all, and `caller_avatar_url` can be missing even when they are present. Ring until `expires_at_ms` even when they are missing.
+
+### Ring cancel
+
+When the account answers on another device, declines, stops being rung or the call ends, Fluxer sends a ring cancel to the Web Push `android_fcm` registrations of that account. An `ios_apns_voip` registration gets no ring cancel and keeps ringing until `expires_at_ms` or until the Gateway connection reports that the call is over. The account can be rung again in the same call, and each ring has its own `started_at_ms`. A ring cancel ends every ring for that `message_id` whose `started_at_ms` is at or before the cancel's `started_at_ms`. Ignore a ring cancel that is older than the ring you are showing, since the account was rung again after it. A ring cancel can arrive before the ring it cancels, so keep it and do not ring when a late ring it covers arrives. A ring cancel payload has these fields under `data`.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| type | string | Always `call_ring_cancel` |
+| channel_id | string | The private channel the call is in |
+| message_id | string | The call message, which identifies the call |
+| target_user_id | string | The account the ring was for |
+| started_at_ms | integer | The `started_at_ms` of the ring this cancel ends, or later |
 
 ### Call rings on iOS
 
-iOS ends an app that gets a PushKit push without reporting a call to CallKit. Report a call for every PushKit push before you decrypt it, and end the call right away in any of these cases.
+iOS ends an app that gets a PushKit push without reporting a call to CallKit. Report a call for every PushKit push before you decrypt it, then end it right away in any of these cases.
 
 | Case | Cause |
 | --- | --- |

@@ -7,7 +7,7 @@ import {Logger} from '@app/api/Logger';
 import {getWorkerService} from '@app/api/middleware/ServiceRegistry';
 import {addGiftCodeDuration, type GiftCode} from '@app/api/models/GiftCode';
 import type {User} from '@app/api/models/User';
-import type {StoreEntitlementService} from '@app/api/store_billing/StoreEntitlementService';
+import {findActiveSubscriptionSource, reapplyPremiumSources} from '@app/api/premium/PremiumSources';
 import {getStripeClient} from '@app/api/stripe/StripeClient';
 import {
 	getGiftTrialMetadataKey,
@@ -61,7 +61,6 @@ export class StripeGiftReversalHandler {
 		private userRepository: UserRepository,
 		private gatewayService: IGatewayService,
 		private premiumStateReconciliationQueueService: PremiumStateReconciliationQueueService,
-		private storeEntitlementService: StoreEntitlementService | null = null,
 	) {}
 
 	async handleGiftPremiumReversal(
@@ -87,7 +86,7 @@ export class StripeGiftReversalHandler {
 			let needsAdjustment: boolean;
 			let reapplyIfMarked = true;
 			let trialCut: GiftTrialCut | null = null;
-			if (await this.storeEntitlementService?.getActiveStoreEntitlement(redeemer.id)) {
+			if (await findActiveSubscriptionSource(redeemer.id)) {
 				const reduced = this.reduceStackedGiftExtension(redeemer, giftCode, redeemedGifts, new Date());
 				newGiftEnd = reduced.giftExtensionEndsAt;
 				needsAdjustment = reduced.changed;
@@ -138,8 +137,8 @@ export class StripeGiftReversalHandler {
 				billingResumed: reversed && trialCut && billingResumesWithoutNotice(trialCut) ? trialCut.plan : null,
 			};
 		}
-		if (await this.storeEntitlementService?.getActiveStoreEntitlement(redeemer.id)) {
-			await this.reverseGiftForStoreSubscriber(redeemer, giftCode, context);
+		if (await findActiveSubscriptionSource(redeemer.id)) {
+			await this.reverseGiftForSourceSubscriber(redeemer, giftCode, context);
 			return BILLING_UNCHANGED;
 		}
 		const redeemedGifts = await this.userRepository.findGiftCodesByRedeemer(redeemer.id);
@@ -231,7 +230,7 @@ export class StripeGiftReversalHandler {
 		return BILLING_UNCHANGED;
 	}
 
-	private async reverseGiftForStoreSubscriber(
+	private async reverseGiftForSourceSubscriber(
 		redeemer: User,
 		giftCode: GiftCode,
 		context: {
@@ -241,7 +240,7 @@ export class StripeGiftReversalHandler {
 	): Promise<void> {
 		const currentGiftEnd = redeemer.premiumGiftExtensionEndsAt;
 		const newGiftEnd = await this.reverseStackedGift(redeemer, giftCode);
-		await this.storeEntitlementService?.applyStoreEntitlementToUser(redeemer.id);
+		await reapplyPremiumSources(redeemer.id);
 		Logger.info(
 			{
 				giftCode: giftCode.code,
@@ -251,7 +250,7 @@ export class StripeGiftReversalHandler {
 				adjustedGiftEnd: newGiftEnd?.toISOString() ?? null,
 				previousGiftEnd: currentGiftEnd?.toISOString() ?? null,
 			},
-			'Reduced gift extension after gift reversal for user with a store subscription',
+			'Reduced gift extension after gift reversal for user with a subscription from a premium source',
 		);
 	}
 

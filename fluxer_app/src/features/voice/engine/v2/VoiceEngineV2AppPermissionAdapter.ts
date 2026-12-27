@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import Permission from '@app/features/permissions/state/Permission';
 import {Logger} from '@app/features/platform/utils/AppLogger';
 import {Store} from '@app/features/voice/engine/Store';
-import {syncLocalVoiceStateWithServer} from '@app/features/voice/engine/VoiceMediaEngineBridge';
+import {
+	reconcileLocalAudioFromMediaEngine,
+	syncLocalVoiceStateWithServer,
+} from '@app/features/voice/engine/VoiceMediaEngineBridge';
 import {
 	createVoicePermissionSnapshot,
 	transitionVoicePermissionSnapshot,
@@ -16,18 +19,19 @@ import {
 import {
 	enforceLocalMediaPublicationCap,
 	getLocalCameraPublications,
-	getLocalMicrophonePublications,
 	getLocalScreenSharePublications,
 	unpublishLocalMediaPublications,
 } from '@app/features/voice/engine/VoiceTrackPublicationUtils';
 import {asVoiceTrackSource, VoiceTrackSource} from '@app/features/voice/engine/VoiceTrackSource';
+import {isStageChannelId} from '@app/features/voice/utils/StageUtils';
 import {clearCameraVideoProcessor} from '@app/features/voice/utils/VideoBackgroundProcessor';
 import {getVoiceChannelPermissions, type VoiceChannelPermissions} from '@app/features/voice/utils/VoicePermissionUtils';
-import type {LocalAudioTrack, LocalVideoTrack, Room} from 'livekit-client';
+import type {LocalVideoTrack, Room} from 'livekit-client';
+import {reaction} from 'mobx';
 
 const logger = new Logger('VoiceEngineV2AppPermissionAdapter');
 
-type VoiceEngineV2AppPermissionTrackSource = 'audio' | 'video' | 'screenShare';
+type VoiceEngineV2AppPermissionTrackSource = 'video' | 'screenShare';
 
 type RemotePublicationAdapter = {
 	isDesired?: boolean;
@@ -83,7 +87,10 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 				this.syncSpeakPermissionState(command.canSpeak);
 				break;
 			case 'revokeLocalAudio':
-				this.revokePermissionForRoom('audio', options.room ?? this.currentRoom);
+				reconcileLocalAudioFromMediaEngine('speak permission revoked');
+				break;
+			case 'restoreLocalAudio':
+				reconcileLocalAudioFromMediaEngine('speak permission restored');
 				break;
 			case 'stopScreenShare':
 				this.revokePermissionForRoom('screenShare', options.room ?? this.currentRoom);
@@ -163,14 +170,14 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 			this.currentRoom = room;
 		});
 		this.beginPermissionWatch(guildId, channelId);
-		logger.info('Started permission watching', {guildId, channelId});
+		logger.debug('Started permission watching', {guildId, channelId});
 	}
 
 	private beginPermissionWatch(guildId: string | null, channelId: string): void {
 		assert.equal(this.permissionDisposer, null, 'permission watch must be stopped before starting a new watch');
 		assert.ok(this.hasEnforceableMediaSession(), 'permission watch requires an enforceable media session');
 		this.sendPermissionEvent({type: 'permission.watch.start', guildId, channelId, roomPresent: true});
-		this.permissionDisposer = Permission.subscribe(() => {
+		const recompute = () => {
 			const newPermissions = getVoiceChannelPermissions(channelId);
 			if (!newPermissions) {
 				logger.warn('No permissions for channel', {channelId});
@@ -181,7 +188,15 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 				permissions: newPermissions,
 			});
 			this.handlePermissionUpdate(newPermissions);
-		});
+		};
+		const disposePermissionSubscription = Permission.subscribe(recompute);
+		const disposeStageReaction = isStageChannelId(channelId)
+			? reaction(() => JSON.stringify(getVoiceChannelPermissions(channelId)), recompute)
+			: null;
+		this.permissionDisposer = () => {
+			disposePermissionSubscription();
+			disposeStageReaction?.();
+		};
 	}
 
 	private disposePermissionWatch(): void {
@@ -203,7 +218,7 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 			logger.debug('Permissions unchanged, skipping update');
 			return;
 		}
-		logger.info('Permissions updated and enforced', {
+		logger.debug('Permissions updated and enforced', {
 			old: oldPermissions,
 			new: newPermissions,
 		});
@@ -229,7 +244,7 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 				publicationsById: publicationInputs.publicationsById,
 			},
 		);
-		logger.info('Complete', {participantCount: room.remoteParticipants.size});
+		logger.debug('Complete', {participantCount: room.remoteParticipants.size});
 	}
 
 	applyDeafen(room: Room, deafened: boolean): void {
@@ -252,7 +267,7 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 				publicationsById: publicationInputs.publicationsById,
 			},
 		);
-		logger.info('Complete', {deafened, participantCount: room.remoteParticipants.size});
+		logger.debug('Complete', {deafened, participantCount: room.remoteParticipants.size});
 	}
 
 	private async handlePermissionRevoked(source: VoiceEngineV2AppPermissionTrackSource, room: Room): Promise<void> {
@@ -260,20 +275,10 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 			logger.warn('No local participant');
 			return;
 		}
-		logger.info('Revoking permission', {source});
+		logger.debug('Revoking permission', {source});
 		const localParticipant = room.localParticipant;
 		try {
 			switch (source) {
-				case 'audio': {
-					const microphonePublications = getLocalMicrophonePublications(localParticipant);
-					const tracks = microphonePublications
-						.map((pub) => pub.track)
-						.filter((track): track is LocalAudioTrack => Boolean(track));
-					if (tracks.length > 0) {
-						await Promise.allSettled(tracks.map((track) => localParticipant.unpublishTrack(track)));
-					}
-					break;
-				}
 				case 'video': {
 					await enforceLocalMediaPublicationCap(localParticipant, 'camera');
 					const cameraTrack = getLocalCameraPublications(localParticipant)[0]?.track as LocalVideoTrack | undefined;
@@ -290,7 +295,7 @@ class VoiceEngineV2AppPermissionAdapter extends Store {
 					});
 					break;
 			}
-			logger.info('Successfully revoked permission', {source});
+			logger.debug('Successfully revoked permission', {source});
 		} catch (error) {
 			logger.error('Failed to revoke permission', {source, error});
 		}

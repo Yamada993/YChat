@@ -2,6 +2,7 @@
 
 import {Logger} from '@app/features/platform/utils/AppLogger';
 import {getElectronAPI} from '@app/features/ui/utils/NativeUtils';
+import {isFluxerVoiceCaptureActive} from '@app/features/voice/engine/fluxer_voice/FluxerVoiceCapture';
 import type {VoiceEngineV2AppSourceLifecycleBridge} from '@app/features/voice/engine/v2/VoiceEngineV2AppSourceLifecycleBridge';
 import {getNativeAudioErrorDetail} from '@app/features/voice/utils/NativeAudioFailureUtils';
 import {
@@ -21,18 +22,17 @@ import {
 	type NativeAudioBridgeHandle,
 	nativeAudioRoutingRulesEqual,
 	patchTrackStopForCleanup,
-	replaceStreamAudioTrack,
 	selectWindowsDesktopAudioStart,
 	shouldMixSelfWindowAudioIntoSystemCapture,
 	unsupportedPlatformAvailability,
 	type WindowsDesktopAudioSelection,
 	windowsEndpointsEqual,
 } from '@app/features/voice/utils/native_audio_capture_bridge/shared';
-import type {ScreenShareAudioCaptureDebugInfo} from '@app/features/voice/utils/ScreenShareAudioCaptureError';
-import {
-	acquireSelfWindowScreenShareAudioTrack,
-	releaseSelfWindowScreenShareAudioTrack,
-} from '@app/features/voice/utils/SelfWindowScreenShareAudio';
+import {substituteStreamAudio} from '@app/features/voice/utils/native_audio_capture_bridge/substituteStreamAudio';
+import type {ScreenShareAudioCaptureDebugInfo} from '@app/features/voice/utils/ScreenShareAudioCaptureDebugInfo';
+import {ScreenShareAudioCaptureError} from '@app/features/voice/utils/ScreenShareAudioCaptureError';
+import {showScreenShareAudioLostToast} from '@app/features/voice/utils/ScreenShareAudioNotice';
+import {releaseSelfWindowScreenShareAudioTrack} from '@app/features/voice/utils/SelfWindowScreenShareAudio';
 import {
 	type MixedSelfWindowAudioTrack,
 	mixTrackWithSelfWindowScreenShareAudio,
@@ -45,6 +45,12 @@ import type {
 	NativeAudioStartOptions,
 	NativeAudioStartResult,
 } from '@app/types/electron.d';
+import {
+	type NativeScreenAudioFailure,
+	type NativeScreenAudioRetarget,
+	type NativeScreenAudioSession,
+	NativeScreenAudioSlot,
+} from '@fluxer/voice_client/livekit';
 
 const logger = new Logger('NativeAudioCaptureBridge');
 
@@ -54,8 +60,10 @@ let availabilityCache: Promise<NativeAudioAvailability> | null = null;
 let resolvedAvailability: NativeAudioAvailability | null = null;
 let armedCapture: ArmedNativeAudioCapture | null = null;
 let lastArmFailure: ScreenShareAudioCaptureDebugInfo | null = null;
+let droppedNativeAudioCapture: ScreenShareAudioCaptureDebugInfo | null = null;
 let activeBridge: ActiveNativeAudioBridge | null = null;
 let supersededBridge: ActiveNativeAudioBridge | null = null;
+const nativeBridgeAudioTracks = new WeakSet<MediaStreamTrack>();
 
 interface NativeAudioStartedCaptureDiagnostic {
 	captureId: string;
@@ -64,7 +72,6 @@ interface NativeAudioStartedCaptureDiagnostic {
 	sourceMode?: 'system' | 'specific';
 	targetPid?: number;
 	linuxRule?: NativeAudioStartOptions['linuxRule'];
-	macBackend?: NativeAudioStartOptions['macBackend'];
 	macCaptureScope?: NativeAudioStartOptions['macCaptureScope'];
 	winCaptureScope?: NativeAudioStartOptions['winCaptureScope'];
 	winEndpoints?: Array<string>;
@@ -155,6 +162,12 @@ export function getLastNativeAudioArmFailure(): ScreenShareAudioCaptureDebugInfo
 	return lastArmFailure ? {...lastArmFailure} : null;
 }
 
+export function takeDroppedNativeAudioCapture(): ScreenShareAudioCaptureDebugInfo | null {
+	const dropped = droppedNativeAudioCapture;
+	droppedNativeAudioCapture = null;
+	return dropped;
+}
+
 function cloneLinuxRule(rule: NativeAudioStartOptions['linuxRule']): NativeAudioStartOptions['linuxRule'] {
 	if (!rule) return undefined;
 	const next: NativeAudioStartOptions['linuxRule'] = {
@@ -174,15 +187,12 @@ function summarizeArmedCapture(capture: ArmedNativeAudioCapture | null): Record<
 			includeSelfWindowAudio: capture.includeSelfWindowAudio,
 		};
 	}
-	if (capture.kind === 'capture') {
-		return {
-			kind: capture.kind,
-			captureId: capture.captureId,
-			includeSelfWindowAudio: capture.includeSelfWindowAudio,
-			winEndpoints: capture.winEndpoints ? [...capture.winEndpoints] : undefined,
-		};
-	}
-	return {kind: capture.kind};
+	return {
+		kind: capture.kind,
+		captureId: capture.captureId,
+		includeSelfWindowAudio: capture.includeSelfWindowAudio,
+		winEndpoints: capture.winEndpoints ? [...capture.winEndpoints] : undefined,
+	};
 }
 
 function rememberStartedCapture(capture: NativeAudioStartedCaptureDiagnostic): void {
@@ -216,6 +226,10 @@ type CapturedDisplayAudioDiagnostic = {
 };
 
 let lastCapturedDisplayAudio: CapturedDisplayAudioDiagnostic | null = null;
+
+export function isNativeBridgeAudioTrack(track: MediaStreamTrack): boolean {
+	return nativeBridgeAudioTracks.has(track);
+}
 
 export function rememberCapturedDisplayAudioTrack(track: MediaStreamTrack | undefined, discarded: boolean): void {
 	if (!track) {
@@ -302,10 +316,6 @@ function cleanupManagedBridgeById(
 }
 
 async function stopArmedCapture(capture: ArmedNativeAudioCapture, logContext: string): Promise<void> {
-	if (capture.kind === 'self-window-web-audio') {
-		releaseSelfWindowScreenShareAudioTrack();
-		return;
-	}
 	if (capture.kind !== 'capture') return;
 	await getNativeAudioApi()
 		?.stop(capture.captureId)
@@ -364,7 +374,7 @@ async function createNativeAudioBridge(captureId: string): Promise<NativeAudioBr
 	if (getGeneratorCtor() && getAudioDataCtor()) {
 		return createGeneratorBridge(captureId, (id) => cleanupManagedBridgeById(id, false, 'remote end'));
 	}
-	logger.info('Falling back to ScriptProcessor native-audio bridge');
+	logger.debug('Falling back to ScriptProcessor native-audio bridge');
 	return createScriptProcessorBridge(captureId, (id) => cleanupManagedBridgeById(id, false, 'remote end'));
 }
 
@@ -450,6 +460,89 @@ async function startLinuxNativeAudioCapture(
 	}
 }
 
+async function substituteArmedNativeAudio(stream: MediaStream, pendingCapture: ArmedNativeAudioCapture): Promise<void> {
+	let captureId = getArmedCaptureId(pendingCapture);
+	if (!captureId && pendingCapture.kind === 'linux-routing') {
+		const result = await startLinuxNativeAudioCapture(pendingCapture.linuxRule);
+		if (!result) {
+			if (!isFluxerVoiceCaptureActive()) return;
+			droppedNativeAudioCapture = getLastNativeAudioArmFailure() ?? {
+				platform: 'linux',
+				reason: 'native-audio-start-failed',
+			};
+			return;
+		}
+		captureId = result.captureId;
+	}
+	if (!captureId) {
+		return;
+	}
+	const id = captureId;
+	const substitution = await substituteStreamAudio(
+		stream,
+		() =>
+			pendingCapture.includeSelfWindowAudio
+				? createNativeAudioBridgeWithSelfWindowAudio(id)
+				: createNativeAudioBridge(id),
+		(handle) => {
+			nativeBridgeAudioTracks.add(handle.track);
+			const previousBridge = activeBridge;
+			const cleanup = attachNativeAudioCleanup(stream, id, handle);
+			activeBridge =
+				pendingCapture.kind === 'capture' && pendingCapture.winEndpoints
+					? {captureId: id, cleanup, winEndpoints: [...pendingCapture.winEndpoints]}
+					: {captureId: id, cleanup};
+			if (previousBridge && previousBridge.captureId !== id) {
+				supersededBridge = previousBridge;
+			}
+		},
+		async (handle) => {
+			if (handle) {
+				await handle.cleanup(true).catch((cleanupError) => {
+					logger.warn('Failed to clean up native audio bridge after substitution failure', {
+						captureId: id,
+						error: cleanupError,
+					});
+				});
+				return;
+			}
+			await getNativeAudioApi()
+				?.stop(id)
+				.catch((stopError) => {
+					logger.warn('Failed to stop native audio capture after substitution failure', {
+						captureId: id,
+						error: stopError,
+					});
+				});
+		},
+	);
+	if (substitution.ok) {
+		return;
+	}
+	const failure: ScreenShareAudioCaptureDebugInfo = {
+		captureId: id,
+		platform: getElectronAPI()?.platform ?? null,
+		reason: 'native-audio-substitution-failed',
+		detail: getNativeAudioErrorDetail(substitution.error),
+	};
+	if (!isFluxerVoiceCaptureActive()) {
+		logger.warn('Failed to substitute native audio capture into display stream; stopping the capture', {
+			captureId: id,
+			error: substitution.error,
+		});
+		for (const track of stream.getTracks()) {
+			track.stop();
+		}
+		throw new ScreenShareAudioCaptureError(failure);
+	}
+	logger.warn('Failed to substitute native audio capture into display stream; sharing video only', {
+		captureId: id,
+		error: substitution.error,
+	});
+	setLastArmFailure(failure);
+	droppedNativeAudioCapture = failure;
+}
+
 function installPatchIfNeeded(): void {
 	if (patched) return;
 	if (!isNativeAudioDesktopPlatform()) return;
@@ -472,91 +565,8 @@ function installPatchIfNeeded(): void {
 		}
 		if (pendingCapture && armedCapture === pendingCapture) {
 			armedCapture = null;
-			if (pendingCapture.kind === 'self-window-web-audio') {
-				const track = acquireSelfWindowScreenShareAudioTrack();
-				if (track) {
-					const cleanupListeners: Array<() => void> = [];
-					const restoreStops: Array<() => void> = [];
-					let cleanedUpSelf = false;
-					const cleanupSelf = (): void => {
-						if (cleanedUpSelf) return;
-						cleanedUpSelf = true;
-						for (const removeListener of cleanupListeners.splice(0)) {
-							removeListener();
-						}
-						for (const restoreStop of restoreStops.splice(0)) {
-							restoreStop();
-						}
-						releaseSelfWindowScreenShareAudioTrack(track);
-					};
-					try {
-						await replaceStreamAudioTrack(stream, track);
-						for (const otherTrack of [...stream.getVideoTracks(), track]) {
-							const onEnded = (): void => cleanupSelf();
-							otherTrack.addEventListener('ended', onEnded);
-							cleanupListeners.push(() => otherTrack.removeEventListener('ended', onEnded));
-							restoreStops.push(patchTrackStopForCleanup(otherTrack, cleanupSelf));
-						}
-					} catch (error) {
-						logger.warn('Failed to attach self-window screen-share audio tap; degrading to video-only', {error});
-						cleanupSelf();
-					}
-				} else {
-					logger.warn('Self-window screen-share audio tap unavailable; degrading to video-only');
-				}
-				return stream;
-			}
-			let handle: NativeAudioBridgeHandle | null = null;
-			let captureId = getArmedCaptureId(pendingCapture);
-			try {
-				if (!captureId && pendingCapture.kind === 'linux-routing') {
-					const result = await startLinuxNativeAudioCapture(pendingCapture.linuxRule);
-					if (!result) {
-						return stream;
-					}
-					captureId = result.captureId;
-				}
-				if (!captureId) {
-					return stream;
-				}
-				const previousBridge = activeBridge;
-				handle =
-					(pendingCapture.kind === 'capture' || pendingCapture.kind === 'linux-routing') &&
-					pendingCapture.includeSelfWindowAudio
-						? await createNativeAudioBridgeWithSelfWindowAudio(captureId)
-						: await createNativeAudioBridge(captureId);
-				await replaceStreamAudioTrack(stream, handle.track);
-				const cleanup = attachNativeAudioCleanup(stream, captureId, handle);
-				activeBridge =
-					pendingCapture.kind === 'capture' && pendingCapture.winEndpoints
-						? {captureId, cleanup, winEndpoints: [...pendingCapture.winEndpoints]}
-						: {captureId, cleanup};
-				if (previousBridge && previousBridge.captureId !== captureId) {
-					supersededBridge = previousBridge;
-				}
-			} catch (error) {
-				logger.warn('Failed to substitute native audio capture into display stream; degrading to video-only', {
-					captureId,
-					error,
-				});
-				if (handle) {
-					await handle.cleanup(true).catch((cleanupError) => {
-						logger.warn('Failed to clean up native audio bridge after substitution failure', {
-							captureId,
-							error: cleanupError,
-						});
-					});
-				} else if (captureId) {
-					await getNativeAudioApi()
-						?.stop(captureId)
-						.catch((stopError) => {
-							logger.warn('Failed to stop native audio capture after substitution failure', {
-								captureId,
-								error: stopError,
-							});
-						});
-				}
-			}
+			droppedNativeAudioCapture = null;
+			await substituteArmedNativeAudio(stream, pendingCapture);
 		}
 		return stream;
 	};
@@ -769,7 +779,6 @@ export async function armNativeSystemAudioForNextCapture(
 			includeProcessTree: electronApi.platform !== 'win32',
 			...(electronApi.platform === 'darwin'
 				? {
-						macBackend: 'sck' as const,
 						macCaptureScope: 'system' as const,
 					}
 				: windowsStart),
@@ -781,7 +790,6 @@ export async function armNativeSystemAudioForNextCapture(
 			sourceMode: 'system',
 			...(electronApi.platform === 'darwin'
 				? {
-						macBackend: 'sck' as const,
 						macCaptureScope: 'system' as const,
 					}
 				: windowsStart),
@@ -928,7 +936,7 @@ export async function captureNativeAudioTrackForWindowPid(targetPid: number): Pr
 			detail,
 		});
 		if (refusedSelf) {
-			logger.info('Native window audio capture refused for Fluxer-owned process', {targetPid, detail});
+			logger.debug('Native window audio capture refused for Fluxer-owned process', {targetPid, detail});
 		} else {
 			logger.warn('Cannot capture native window audio track: native audio start failed', {error, targetPid});
 		}
@@ -1119,4 +1127,275 @@ export function disarmNativeAudio(): void {
 	}
 	disarmPendingNativeAudio();
 	releaseSelfWindowScreenShareAudioTrack();
+}
+
+export type NativeShareAudioTarget =
+	| {readonly kind: 'window'; readonly sourceId: string; readonly windowsAudio: WindowsDesktopAudioSelection}
+	| {readonly kind: 'system'; readonly windowsAudio: WindowsDesktopAudioSelection}
+	| {readonly kind: 'linux'; readonly linuxRule: NonNullable<NativeAudioStartOptions['linuxRule']>};
+
+class VoiceHostAudioSession implements NativeScreenAudioSession<NativeShareAudioTarget> {
+	private stopping: Promise<void> | null = null;
+	private endedWith: NativeScreenAudioFailure | null = null;
+	private readonly endListeners = new Set<(end: NativeScreenAudioFailure) => void>();
+	private readonly unsubscribeEnd: () => void;
+
+	constructor(
+		private readonly nativeAudioApi: NativeAudioApi,
+		readonly captureId: string,
+		private target: NativeShareAudioTarget,
+		private options: NativeAudioStartOptions,
+	) {
+		this.unsubscribeEnd = nativeAudioApi.onEnd((message) => {
+			if (message.captureId === captureId) this.onEnded(message.reason, message.detail ?? null);
+		});
+	}
+
+	get winEndpoints(): Array<string> | null {
+		return this.options.winEndpoints ? [...this.options.winEndpoints] : null;
+	}
+
+	async retargetInPlace(target: NativeShareAudioTarget): Promise<NativeScreenAudioRetarget> {
+		if (this.stopping !== null) return 'unsupported';
+		switch (target.kind) {
+			case 'linux':
+				return this.setLinuxRule(target);
+			case 'window':
+				return this.target.kind === 'window' && this.target.sourceId === target.sourceId ? 'unchanged' : 'unsupported';
+			case 'system':
+				return this.setSystemSelection(target);
+		}
+	}
+
+	stop(): Promise<void> {
+		this.unsubscribeEnd();
+		this.endListeners.clear();
+		this.stopping ??= this.nativeAudioApi.stop(this.captureId).catch((error: unknown) => {
+			logger.warn('Failed to stop native share audio capture', {captureId: this.captureId, error});
+		});
+		return this.stopping;
+	}
+
+	onUnrequestedEnd(listener: (end: NativeScreenAudioFailure) => void): () => void {
+		const ended = this.endedWith;
+		if (ended !== null) {
+			queueMicrotask(() => listener(ended));
+			return () => {};
+		}
+		if (this.stopping !== null) return () => {};
+		this.endListeners.add(listener);
+		return () => {
+			this.endListeners.delete(listener);
+		};
+	}
+
+	private onEnded(reason: string, detail: string | null): void {
+		this.unsubscribeEnd();
+		if (this.stopping !== null) return;
+		const end: NativeScreenAudioFailure = {reason, detail};
+		this.endedWith = end;
+		this.stopping = Promise.resolve();
+		logger.warn('Native share audio capture ended without a stop request', {captureId: this.captureId, reason, detail});
+		const listeners = [...this.endListeners];
+		this.endListeners.clear();
+		for (const listener of listeners) {
+			listener(end);
+		}
+	}
+
+	private async setLinuxRule(
+		target: Extract<NativeShareAudioTarget, {kind: 'linux'}>,
+	): Promise<NativeScreenAudioRetarget> {
+		const current = this.options.linuxRule;
+		if (current === undefined) return 'unsupported';
+		if (nativeAudioRoutingRulesEqual(current, target.linuxRule)) {
+			this.target = target;
+			return 'unchanged';
+		}
+		if (typeof this.nativeAudioApi.setRule !== 'function') return 'unsupported';
+		if (!(await this.nativeAudioApi.setRule(this.captureId, target.linuxRule))) return 'unsupported';
+		if (this.stopping !== null) return 'unsupported';
+		this.options = {...this.options, linuxRule: target.linuxRule};
+		this.target = target;
+		return 'updated';
+	}
+
+	private async setSystemSelection(
+		target: Extract<NativeShareAudioTarget, {kind: 'system'}>,
+	): Promise<NativeScreenAudioRetarget> {
+		const endpoints = this.options.winEndpoints;
+		if (endpoints === undefined) {
+			if (this.options.macCaptureScope === 'system') return 'unchanged';
+			return this.options.winCaptureScope === 'system' && target.windowsAudio.all ? 'unchanged' : 'unsupported';
+		}
+		if (target.windowsAudio.all) return 'unsupported';
+		if (windowsEndpointsEqual(endpoints, target.windowsAudio.devices)) return 'unchanged';
+		if (typeof this.nativeAudioApi.setWinEndpoints !== 'function') return 'unsupported';
+		const devices = [...target.windowsAudio.devices];
+		if (!(await this.nativeAudioApi.setWinEndpoints(this.captureId, devices))) return 'unsupported';
+		if (this.stopping !== null) return 'unsupported';
+		this.options = {...this.options, winEndpoints: devices};
+		return 'updated';
+	}
+}
+
+export class NativeShareAudioSlot extends NativeScreenAudioSlot<NativeShareAudioTarget> {
+	constructor() {
+		super(startNativeShareAudio);
+		this.onFailed((failure) => {
+			const reason = getLastNativeAudioArmFailure()?.reason ?? failure.reason;
+			logger.warn('Native share audio stopped and could not restart; the share keeps its video', {
+				reason,
+				endReason: failure.reason,
+				detail: failure.detail,
+			});
+			showScreenShareAudioLostToast(reason);
+		});
+	}
+
+	get winEndpoints(): Array<string> | null {
+		const session = this.session;
+		return session instanceof VoiceHostAudioSession ? session.winEndpoints : null;
+	}
+
+	async setWinEndpoints(endpoints: Array<string>): Promise<NativeAudioReconfigureResult> {
+		const current = this.winEndpoints;
+		if (current === null) return 'unsupported';
+		if (windowsEndpointsEqual(current, endpoints)) return 'unchanged';
+		const applied = await this.retarget({kind: 'system', windowsAudio: {all: false, devices: [...endpoints]}});
+		return applied ? 'updated' : 'unsupported';
+	}
+}
+
+async function startVoiceHostAudio(
+	nativeAudioApi: NativeAudioApi,
+	platform: string,
+	target: NativeShareAudioTarget,
+	options: NativeAudioStartOptions,
+	diagnostic: Omit<NativeAudioStartedCaptureDiagnostic, 'captureId' | 'startedAtMs' | 'platform'>,
+): Promise<VoiceHostAudioSession | null> {
+	try {
+		const result = await nativeAudioApi.start({...options, sink: 'voice-host'});
+		rememberStartedCapture({...diagnostic, captureId: result.captureId, startedAtMs: Date.now(), platform});
+		clearLastArmFailure();
+		return new VoiceHostAudioSession(nativeAudioApi, result.captureId, target, options);
+	} catch (error) {
+		setLastArmFailure({
+			platform,
+			sourceMode: diagnostic.sourceMode,
+			reason: 'native-audio-start-failed',
+			detail: getNativeAudioErrorDetail(error),
+		});
+		logger.warn('Cannot start native share audio capture', {sourceMode: diagnostic.sourceMode, error});
+		return null;
+	}
+}
+
+async function startNativeShareSystemAudio(
+	nativeAudioApi: NativeAudioApi,
+	platform: string,
+	target: Extract<NativeShareAudioTarget, {kind: 'window' | 'system'}>,
+): Promise<VoiceHostAudioSession | null> {
+	const availability = await getNativeAudioAvailabilityCached();
+	if (!nativeAudioSupportsScope(availability, 'system')) {
+		setLastArmFailure({
+			platform,
+			sourceMode: 'system',
+			backend: availability.backend ?? null,
+			reason: availability.reason ?? 'unavailable',
+			detail: availability.detail ?? null,
+		});
+		return null;
+	}
+	if (!systemAudioExcludesFluxer(availability)) {
+		rejectUnverifiedSystemSelfExclusion(platform, availability, 'Cannot start native share system audio');
+		return null;
+	}
+	if (platform === 'darwin') {
+		return startVoiceHostAudio(
+			nativeAudioApi,
+			platform,
+			target,
+			{includeProcessTree: true, macCaptureScope: 'system'},
+			{sourceMode: 'system', macCaptureScope: 'system'},
+		);
+	}
+	const windowsStart = selectWindowsDesktopAudioStart(target.windowsAudio, availability);
+	return startVoiceHostAudio(
+		nativeAudioApi,
+		platform,
+		target,
+		{includeProcessTree: false, ...windowsStart},
+		{sourceMode: 'system', ...windowsStart},
+	);
+}
+
+async function startNativeShareWindowAudio(
+	nativeAudioApi: NativeAudioApi,
+	platform: string,
+	target: Extract<NativeShareAudioTarget, {kind: 'window'}>,
+): Promise<VoiceHostAudioSession | null> {
+	const {sourceId} = target;
+	const availability = await getNativeAudioAvailabilityCached();
+	if (!nativeAudioSupportsScope(availability, 'process')) {
+		setLastArmFailure({
+			platform,
+			sourceId,
+			backend: availability.backend ?? null,
+			reason: availability.reason ?? 'process-scope-unsupported',
+			detail: availability.detail ?? null,
+		});
+		return null;
+	}
+	const targetPid = await nativeAudioApi.resolveAudioRootPidForSource(sourceId);
+	if (!targetPid) {
+		setLastArmFailure({platform, sourceId, reason: 'target-pid-not-resolved'});
+		return null;
+	}
+	const capture = await startVoiceHostAudio(
+		nativeAudioApi,
+		platform,
+		target,
+		{targetPid, includeProcessTree: true},
+		{sourceMode: 'specific', targetPid},
+	);
+	if (capture !== null || platform !== 'win32') return capture;
+	return startNativeShareSystemAudio(nativeAudioApi, platform, target);
+}
+
+async function startNativeShareAudio(target: NativeShareAudioTarget): Promise<VoiceHostAudioSession | null> {
+	const electronApi = getElectronAPI();
+	const nativeAudioApi = electronApi?.nativeAudio;
+	if (!electronApi || !nativeAudioApi || !isNativeAudioDesktopPlatform()) {
+		setLastArmFailure({
+			platform: electronApi?.platform,
+			reason: nativeAudioUnavailableReason(electronApi, nativeAudioApi),
+		});
+		return null;
+	}
+	const platform = electronApi.platform;
+	switch (target.kind) {
+		case 'window':
+			return startNativeShareWindowAudio(nativeAudioApi, platform, target);
+		case 'system':
+			if (platform !== 'darwin' && platform !== 'win32') {
+				setLastArmFailure({platform, sourceMode: 'system', reason: 'unsupported-platform'});
+				return null;
+			}
+			return startNativeShareSystemAudio(nativeAudioApi, platform, target);
+		case 'linux': {
+			if (platform !== 'linux' || !(await isNativeAudioAvailable())) {
+				setLastArmFailure({platform, reason: 'unavailable'});
+				return null;
+			}
+			const sourceMode = target.linuxRule.include && target.linuxRule.include.length > 0 ? 'specific' : 'system';
+			return startVoiceHostAudio(
+				nativeAudioApi,
+				platform,
+				target,
+				{linuxRule: target.linuxRule},
+				{sourceMode, linuxRule: target.linuxRule},
+			);
+		}
+	}
 }

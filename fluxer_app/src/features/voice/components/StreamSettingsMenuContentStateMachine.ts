@@ -7,7 +7,8 @@ import {
 	prestartAudioToggleIsPickerOwned,
 } from '@app/features/voice/utils/ScreenShareEnvironment';
 import {
-	normaliseResolutionForContext,
+	capsAllowScreenShareFrameRate,
+	capsAllowScreenShareResolution,
 	normaliseStreamingModeForContext,
 	resolveScreenShareQualityPick,
 	type ScreenShareContext,
@@ -28,7 +29,9 @@ import {
 	selectAppShareAudioRoute,
 	type WindowShareAudioScope,
 } from '@app/features/voice/utils/StreamSettingsUpdatePolicy';
+import {BASE_VIDEO_QUALITY_CAPS} from '@app/features/voice/utils/VideoQualityCaps';
 import type {NativeAudioAvailability} from '@app/types/electron.d';
+import {type FluxerVoiceScreenRateBlock, fluxerVoiceScreenRateSelectable} from '@fluxer/voice_client';
 import {msg} from '@lingui/core/macro';
 import {initialTransition, setup, transition} from 'xstate';
 
@@ -226,12 +229,12 @@ export type StreamSettingsQualityWrite =
 interface StreamSettingsQualitySignals {
 	quality: ScreenShareQualityInput;
 	pick: ScreenShareQualityPick;
-	premiumOption: boolean;
+	locked: boolean;
 	showPremiumFeatures: boolean;
 }
 
 function selectStreamSettingsQualityWrite(signals: StreamSettingsQualitySignals): StreamSettingsQualityWrite {
-	if (signals.premiumOption && !signals.quality.entitled) {
+	if (signals.locked) {
 		return signals.showPremiumFeatures ? {kind: 'premium'} : {kind: 'none'};
 	}
 	const patch = resolveScreenShareQualityPick(signals.quality, signals.pick);
@@ -252,15 +255,12 @@ export function offeredScreenShareResolution(resolution: ScreenshareResolution):
 	return resolution === 'low_240p' ? 'low_480p' : resolution;
 }
 
-const STREAM_SETTINGS_FREE_RESOLUTIONS: ReadonlyArray<OfferedScreenShareResolution> = ['low_480p', 'medium'];
-const STREAM_SETTINGS_PREMIUM_RESOLUTIONS: ReadonlyArray<OfferedScreenShareResolution> = ['high', 'ultra', 'source'];
-const STREAM_SETTINGS_FREE_FRAME_RATES: ReadonlyArray<SupportedScreenShareFrameRate> = [15, 30];
-const STREAM_SETTINGS_PREMIUM_FRAME_RATES: ReadonlyArray<SupportedScreenShareFrameRate> = [60];
-
 interface StreamSettingsQualityOption<T> {
 	value: T;
 	premium: boolean;
+	locked: boolean;
 	selected: boolean;
+	blocked: FluxerVoiceScreenRateBlock | null;
 	write: StreamSettingsQualityWrite;
 }
 
@@ -275,58 +275,60 @@ export interface StreamSettingsQualityMenuSignals {
 	showPremiumFeatures: boolean;
 }
 
-export function contextAllowsScreenShareResolution(
-	resolution: OfferedScreenShareResolution,
-	context: ScreenShareContext,
-): boolean {
-	return normaliseResolutionForContext(resolution, context, true) === resolution;
-}
-
 export function selectStreamSettingsQualityMenuState(
 	signals: StreamSettingsQualityMenuSignals,
 ): StreamSettingsQualityMenuViewState {
-	const offersPremium = signals.quality.entitled || signals.showPremiumFeatures;
+	const caps = signals.quality.caps;
 	const selectedResolution = offeredScreenShareResolution(signals.target.resolution);
 	const buildOption = <T>(
 		value: T,
 		premium: boolean,
+		locked: boolean,
 		selected: boolean,
 		pick: ScreenShareQualityPick,
+		blocked: FluxerVoiceScreenRateBlock | null = null,
 	): StreamSettingsQualityOption<T> => ({
 		value,
 		premium,
+		locked,
 		selected,
-		write: selectStreamSettingsQualityWrite({
-			quality: signals.quality,
-			pick,
-			premiumOption: premium,
-			showPremiumFeatures: signals.showPremiumFeatures,
-		}),
+		blocked,
+		write: fluxerVoiceScreenRateSelectable(blocked)
+			? selectStreamSettingsQualityWrite({
+					quality: signals.quality,
+					pick,
+					locked,
+					showPremiumFeatures: signals.showPremiumFeatures,
+				})
+			: {kind: 'none'},
 	});
+	const screenRateBlock = (frameRate: SupportedScreenShareFrameRate): FluxerVoiceScreenRateBlock | null =>
+		signals.target.screenRates?.find((option) => option.frameRate === frameRate)?.blocked ?? null;
 	return {
 		resolutions: OFFERED_SCREEN_SHARE_RESOLUTIONS.filter(
 			(value) =>
-				value === selectedResolution ||
-				STREAM_SETTINGS_FREE_RESOLUTIONS.includes(value) ||
-				(offersPremium &&
-					STREAM_SETTINGS_PREMIUM_RESOLUTIONS.includes(value) &&
-					contextAllowsScreenShareResolution(value, signals.quality.context)),
+				value === selectedResolution || capsAllowScreenShareResolution(caps, value) || signals.showPremiumFeatures,
 		).map((value) =>
-			buildOption(value, STREAM_SETTINGS_PREMIUM_RESOLUTIONS.includes(value), value === selectedResolution, {
-				axis: 'resolution',
-				resolution: value,
-			}),
+			buildOption(
+				value,
+				!capsAllowScreenShareResolution(BASE_VIDEO_QUALITY_CAPS, value),
+				!capsAllowScreenShareResolution(caps, value),
+				value === selectedResolution,
+				{axis: 'resolution', resolution: value},
+			),
 		),
 		frameRates: SUPPORTED_SCREEN_SHARE_FRAME_RATES.filter(
 			(value) =>
-				value === signals.target.frameRate ||
-				STREAM_SETTINGS_FREE_FRAME_RATES.includes(value) ||
-				(offersPremium && STREAM_SETTINGS_PREMIUM_FRAME_RATES.includes(value)),
+				value === signals.target.frameRate || capsAllowScreenShareFrameRate(caps, value) || signals.showPremiumFeatures,
 		).map((value) =>
-			buildOption(value, !STREAM_SETTINGS_FREE_FRAME_RATES.includes(value), value === signals.target.frameRate, {
-				axis: 'frameRate',
-				frameRate: value,
-			}),
+			buildOption(
+				value,
+				!capsAllowScreenShareFrameRate(BASE_VIDEO_QUALITY_CAPS, value),
+				!capsAllowScreenShareFrameRate(caps, value),
+				value === signals.target.frameRate,
+				{axis: 'frameRate', frameRate: value},
+				screenRateBlock(value),
+			),
 		),
 	};
 }

@@ -6,13 +6,14 @@ import {
 	createWebhookID,
 	type EmojiID,
 	type GuildID,
+	type SoundboardSoundID,
 	type StickerID,
 	type UserID,
 } from '@app/api/BrandedTypes';
 import type {ChannelRepository} from '@app/api/channel/ChannelRepository';
 import type {ChannelService} from '@app/api/channel/services/ChannelService';
 import {mapThreadToResponse} from '@app/api/channel/services/thread/ThreadMappers';
-import {isTainted, type ThreadViewer, viewerActive} from '@app/api/experiment/ChannelThreadsGate';
+import {isTainted, type ThreadViewer, userViewerActive} from '@app/api/experiment/ChannelThreadsGate';
 import {resolveExpressionSourceGuild} from '@app/api/guild/ExpressionSourceGuild';
 import {
 	collectAuditLogChannelIds,
@@ -27,6 +28,7 @@ import {
 import type {GuildAuditLogService} from '@app/api/guild/GuildAuditLogService';
 import {withGuildUpdateLock} from '@app/api/guild/GuildUpdateLock';
 import type {GuildRepository} from '@app/api/guild/repositories/GuildRepository';
+import {ExpressionAssetPurger} from '@app/api/guild/services/content/ExpressionAssetPurger';
 import {GuildChannelService} from '@app/api/guild/services/GuildChannelService';
 import {GuildContentService} from '@app/api/guild/services/GuildContentService';
 import {GuildDataService} from '@app/api/guild/services/GuildDataService';
@@ -35,6 +37,7 @@ import {getGuildAuth} from '@app/api/guild/services/GuildMfaEnforcement';
 import {GuildModerationService} from '@app/api/guild/services/GuildModerationService';
 import {GuildRoleService} from '@app/api/guild/services/GuildRoleService';
 import {GuildSearchService} from '@app/api/guild/services/GuildSearchService';
+import {GuildSelfAssignableRoleService} from '@app/api/guild/services/role/GuildSelfAssignableRoleService';
 import type {AvatarService} from '@app/api/infrastructure/AvatarService';
 import type {EntityAssetService} from '@app/api/infrastructure/EntityAssetService';
 import type {IAssetDeletionQueue} from '@app/api/infrastructure/IAssetDeletionQueue';
@@ -43,6 +46,7 @@ import type {UserCacheService} from '@app/api/infrastructure/UserCacheService';
 import type {InviteRepository} from '@app/api/invite/InviteRepository';
 import type {LimitConfigService} from '@app/api/limits/LimitConfigService';
 import type {RequestCache} from '@app/api/middleware/RequestCacheMiddleware';
+import {getStorageService} from '@app/api/middleware/ServiceSingletons';
 import type {GuildAuditLog} from '@app/api/models/GuildAuditLog';
 import type {Webhook} from '@app/api/models/Webhook';
 import type {UserRepository} from '@app/api/user/repositories/UserRepository';
@@ -56,6 +60,7 @@ import {InputValidationError} from '@fluxer/errors/src/domains/core/InputValidat
 import {MissingPermissionsError} from '@fluxer/errors/src/domains/core/MissingPermissionsError';
 import {UnknownGuildEmojiError} from '@fluxer/errors/src/domains/guild/UnknownGuildEmojiError';
 import {UnknownGuildError} from '@fluxer/errors/src/domains/guild/UnknownGuildError';
+import {UnknownGuildSoundboardSoundError} from '@fluxer/errors/src/domains/guild/UnknownGuildSoundboardSoundError';
 import {UnknownGuildStickerError} from '@fluxer/errors/src/domains/guild/UnknownGuildStickerError';
 import type {ThreadChannelResponse} from '@fluxer/schema/src/domains/channel/ThreadRequestSchemas';
 import type {
@@ -80,10 +85,13 @@ interface StoredGuildAuditLogListResponse extends Omit<GuildAuditLogListResponse
 	webhooks: Array<StoredAuditLogWebhookResponse>;
 }
 
+const AUDIT_LOG_SCAN_PAGE_SIZE = 200;
+
 export class GuildService {
 	public readonly data: GuildDataService;
 	public readonly members: GuildMemberService;
 	public readonly roles: GuildRoleService;
+	public readonly selfAssignableRoles: GuildSelfAssignableRoleService;
 	public readonly moderation: GuildModerationService;
 	public readonly content: GuildContentService;
 	public readonly channels: GuildChannelService;
@@ -117,6 +125,7 @@ export class GuildService {
 			worker: workerService,
 			snowflake: snowflakeService,
 			rateLimit: rateLimitService,
+			media: mediaService,
 		} = apiContext.services;
 		this.gatewayService = gatewayService;
 		this.guildRepository = guildRepository;
@@ -125,6 +134,7 @@ export class GuildService {
 		this.webhookRepository = webhookRepository;
 		this.guildAuditLogService = guildAuditLogService;
 		this.userRepository = userRepository;
+		const expressionAssetPurger = new ExpressionAssetPurger(assetDeletionQueue);
 		this.data = new GuildDataService(
 			guildRepository,
 			channelRepository,
@@ -138,17 +148,7 @@ export class GuildService {
 			guildAuditLogService,
 			limitConfigService,
 			workerService,
-		);
-		this.members = new GuildMemberService(
-			guildRepository,
-			channelService,
-			userCacheService,
-			gatewayService,
-			entityAssetService,
-			userRepository,
-			rateLimitService,
-			guildAuditLogService,
-			limitConfigService,
+			expressionAssetPurger,
 		);
 		this.roles = new GuildRoleService(
 			guildRepository,
@@ -160,6 +160,28 @@ export class GuildService {
 			userRepository,
 			entityAssetService,
 		);
+		this.members = new GuildMemberService(
+			guildRepository,
+			channelService,
+			userCacheService,
+			gatewayService,
+			entityAssetService,
+			userRepository,
+			rateLimitService,
+			guildAuditLogService,
+			limitConfigService,
+			cacheService,
+			this.roles,
+		);
+		this.selfAssignableRoles = new GuildSelfAssignableRoleService(
+			guildRepository,
+			gatewayService,
+			userRepository,
+			snowflakeService,
+			guildAuditLogService,
+			cacheService,
+			this.members,
+		);
 		this.moderation = new GuildModerationService(
 			guildRepository,
 			userRepository,
@@ -167,6 +189,7 @@ export class GuildService {
 			userCacheService,
 			workerService,
 			guildAuditLogService,
+			this.roles,
 		);
 		this.content = new GuildContentService(
 			guildRepository,
@@ -175,8 +198,11 @@ export class GuildService {
 			avatarService,
 			snowflakeService,
 			guildAuditLogService,
-			assetDeletionQueue,
+			expressionAssetPurger,
 			limitConfigService,
+			mediaService,
+			getStorageService(),
+			cacheService,
 		);
 		this.channels = new GuildChannelService(
 			channelRepository,
@@ -263,6 +289,19 @@ export class GuildService {
 		return this.resolveExpressionSourceGuild(sticker.guildId, userId);
 	}
 
+	async getSoundboardSoundSource(
+		soundId: SoundboardSoundID,
+		guildId: GuildID,
+		userId: UserID,
+	): Promise<GuildExpressionSourceGuildResponse> {
+		const sound = await this.guildRepository.getSoundboardSound(guildId, soundId);
+		if (!sound) throw new UnknownGuildSoundboardSoundError();
+		return resolveExpressionSourceGuild({
+			loadGuild: () => this.gatewayService.getGuildData({guildId, userId, skipMembershipCheck: true}),
+			isMember: async () => false,
+		});
+	}
+
 	private resolveExpressionSourceGuild(guildId: GuildID, userId: UserID): Promise<GuildExpressionSourceGuildResponse> {
 		return resolveExpressionSourceGuild({
 			loadGuild: () => this.gatewayService.getGuildData({guildId, userId, skipMembershipCheck: true}),
@@ -310,7 +349,7 @@ export class GuildService {
 		viewer?: ThreadViewer;
 	}): Promise<StoredGuildAuditLogListResponse> {
 		const {guildId, requestCache, limit = 50, beforeLogId, afterLogId, filterUserId, actionType} = params;
-		const threadsVisible = params.viewer === undefined || viewerActive(params.viewer, guildId);
+		const threadsVisible = params.viewer === undefined || userViewerActive(params.viewer);
 		const hideThreadEntries = !threadsVisible && (await isTainted(guildId));
 		if (beforeLogId !== undefined && afterLogId !== undefined) {
 			throw InputValidationError.fromCode('before', ValidationErrorCodes.CANNOT_SPECIFY_BOTH_BEFORE_AND_AFTER);
@@ -320,16 +359,34 @@ export class GuildService {
 		let processedLogs: Array<GuildAuditLog> = [];
 		let currentBeforeLogId = beforeLogId;
 		let currentAfterLogId = afterLogId;
+		const chunkSize = Math.min(effectiveLimit * 2, AUDIT_LOG_SCAN_PAGE_SIZE);
+		const pageSize = afterLogId === undefined ? AUDIT_LOG_SCAN_PAGE_SIZE : chunkSize;
+		const threadChannels = {checked: new Set<string>(), gated: new Set<string>()};
+		let pendingLogs: Array<GuildAuditLog> = [];
+		let historyExhausted = false;
 		while (processedLogs.length < effectiveLimit) {
-			const fetchLimit = Math.min(effectiveLimit * 2, 200);
-			const logs = await this.guildRepository.listAuditLogs({
-				guildId,
-				limit: fetchLimit,
-				beforeLogId: currentBeforeLogId,
-				afterLogId: currentAfterLogId,
-				userId: filterUserId,
-				actionType,
-			});
+			if (pendingLogs.length < chunkSize && !historyExhausted) {
+				const page = await this.guildRepository.listAuditLogs({
+					guildId,
+					limit: pageSize,
+					beforeLogId: currentBeforeLogId,
+					afterLogId: currentAfterLogId,
+					userId: filterUserId,
+					actionType,
+				});
+				historyExhausted = page.length < pageSize;
+				const lastLog = page[page.length - 1];
+				if (lastLog && afterLogId !== undefined) {
+					currentAfterLogId = lastLog.logId;
+				} else if (lastLog) {
+					currentBeforeLogId = lastLog.logId;
+				}
+				if (hideThreadEntries) {
+					await this.resolveGatedThreadChannels(page, threadChannels);
+				}
+				pendingLogs = pendingLogs.concat(page);
+			}
+			const logs = pendingLogs.splice(0, chunkSize);
 			if (logs.length === 0) {
 				break;
 			}
@@ -337,21 +394,15 @@ export class GuildService {
 				? (await this.guildAuditLogService.batchConsecutiveMessageDeleteLogs(guildId, logs)).processedLogs
 				: logs;
 			const visibleLogs = hideThreadEntries
-				? (await this.dropThreadScopedAuditLogs(batchedLogs)).map(maskThreadAuditLog)
+				? batchedLogs.filter((log) => !isThreadScopedAuditLog(log, threadChannels.gated)).map(maskThreadAuditLog)
 				: batchedLogs;
 			for (const log of visibleLogs) {
 				if (processedLogs.length < effectiveLimit && !isNoopGuildAuditLog(log.actionType, log.changes)) {
 					processedLogs.push(log);
 				}
 			}
-			if (logs.length < fetchLimit) {
+			if (logs.length < chunkSize) {
 				break;
-			}
-			const lastLog = logs[logs.length - 1];
-			if (afterLogId !== undefined) {
-				currentAfterLogId = lastLog.logId;
-			} else {
-				currentBeforeLogId = lastLog.logId;
 			}
 		}
 		processedLogs = processedLogs.slice(0, effectiveLimit);
@@ -381,20 +432,22 @@ export class GuildService {
 		return response;
 	}
 
-	private async dropThreadScopedAuditLogs(logs: Array<GuildAuditLog>): Promise<Array<GuildAuditLog>> {
-		const candidateIds = [...new Set(logs.flatMap((log) => collectAuditLogChannelIds(log)))].filter((id) =>
-			/^\d{1,20}$/.test(id),
+	private async resolveGatedThreadChannels(
+		logs: Array<GuildAuditLog>,
+		threadChannels: {checked: Set<string>; gated: Set<string>},
+	): Promise<void> {
+		const candidateIds = [...new Set(logs.flatMap((log) => collectAuditLogChannelIds(log)))].filter(
+			(id) => /^\d{1,20}$/.test(id) && !threadChannels.checked.has(id),
 		);
-		const channels =
-			candidateIds.length > 0
-				? await this.channelRepository.channelData.listChannels(candidateIds.map((id) => createChannelID(BigInt(id))))
-				: [];
-		const gatedIds = new Set(
-			channels
-				.filter((channel) => THREAD_FEATURE_CHANNEL_TYPES.has(channel.type))
-				.map((channel) => channel.id.toString()),
-		);
-		return logs.filter((log) => !isThreadScopedAuditLog(log, gatedIds));
+		if (candidateIds.length > 0) {
+			for (const id of candidateIds) threadChannels.checked.add(id);
+			const channels = await this.channelRepository.channelData.listChannels(
+				candidateIds.map((id) => createChannelID(BigInt(id))),
+			);
+			for (const channel of channels) {
+				if (THREAD_FEATURE_CHANNEL_TYPES.has(channel.type)) threadChannels.gated.add(channel.id.toString());
+			}
+		}
 	}
 
 	private async dropForumWebhooks(webhooks: Array<Webhook>): Promise<Array<Webhook>> {

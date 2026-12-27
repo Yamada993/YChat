@@ -1,12 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import {
+	activeFluxerVoiceNativeScreenShare,
+	isActiveRoomFluxerVoice,
+} from '@app/features/voice/engine/fluxer_voice/FluxerVoiceRoomRegistry';
+import ActiveScreenShareSource from '@app/features/voice/state/ActiveScreenShareSource';
 import type {ScreenshareResolution, StreamingMode} from '@app/features/voice/state/VoiceSettings';
 import type {
 	ScreenShareContentHint,
 	ScreenShareScalabilityModePreference,
 } from '@app/features/voice/utils/CodecCapabilityDetector';
-import {getH264HardwareProfilesSync} from '@app/features/voice/utils/GpuEncoderCapabilities';
+import {
+	getH264HardwareProfilesSync,
+	isWebCodecsH264HardwareAvailable,
+} from '@app/features/voice/utils/GpuEncoderCapabilities';
+import type {VideoQualityCaps} from '@app/features/voice/utils/VideoQualityCaps';
 import {MAX_SCREEN_SHARE_BITRATE} from '@fluxer/constants/src/LimitConstants';
+import {
+	capFluxerVoiceScreenFrameRate,
+	type FluxerVoiceScreenCodec,
+	type FluxerVoiceScreenRateOption,
+	type FluxerVoiceScreenSize,
+} from '@fluxer/voice_client';
 import type {ScreenShareCaptureOptions, TrackPublishOptions, VideoCodec} from 'livekit-client';
 
 const DIMENSIONS: Record<
@@ -23,7 +38,7 @@ const DIMENSIONS: Record<
 	ultra: {width: 2560, height: 1440},
 	source: {width: 3840, height: 2160},
 };
-export const SUPPORTED_SCREEN_SHARE_FRAME_RATES = [15, 30, 60, 90, 120] as const;
+export const SUPPORTED_SCREEN_SHARE_FRAME_RATES = [15, 30, 60, 120] as const;
 
 export type SupportedScreenShareFrameRate = (typeof SUPPORTED_SCREEN_SHARE_FRAME_RATES)[number];
 
@@ -38,12 +53,12 @@ const SOFTWARE_H264_MAX_RESOLUTION: ScreenshareResolution = 'medium';
 const SOFTWARE_H264_MAX_FRAME_RATE: SupportedScreenShareFrameRate = 30;
 
 const BITRATE_KBPS: Record<ScreenshareResolution, Record<SupportedScreenShareFrameRate, number>> = {
-	low_240p: {15: 300, 30: 500, 60: 700, 90: 700, 120: 700},
-	low_480p: {15: 1200, 30: 2000, 60: 3000, 90: 3000, 120: 3000},
-	medium: {15: 2000, 30: 3000, 60: 4500, 90: 4500, 120: 4500},
-	high: {15: 3000, 30: 4500, 60: 6000, 90: 6000, 120: 6000},
-	ultra: {15: 4000, 30: 5500, 60: 6000, 90: 6000, 120: 6000},
-	source: {15: 4500, 30: 6000, 60: 6000, 90: 6000, 120: 6000},
+	low_240p: {15: 300, 30: 500, 60: 700, 120: 700},
+	low_480p: {15: 1200, 30: 2000, 60: 3000, 120: 3000},
+	medium: {15: 2000, 30: 3000, 60: 4500, 120: 4500},
+	high: {15: 3000, 30: 4500, 60: 6000, 120: 6000},
+	ultra: {15: 4000, 30: 5500, 60: 6000, 120: 6000},
+	source: {15: 4500, 30: 6000, 60: 6000, 120: 6000},
 };
 
 const BITRATE_RUNGS = [
@@ -56,6 +71,7 @@ const BITRATE_RUNGS = [
 ] as const satisfies ReadonlyArray<ScreenshareResolution>;
 
 export function resolveScreenShareFrameRate(frameRate: number): SupportedScreenShareFrameRate {
+	if (frameRate >= 120) return 120;
 	if (frameRate >= 60) return 60;
 	if (frameRate >= 30) return 30;
 	return 15;
@@ -106,16 +122,6 @@ const STREAMING_MODE_PRESETS: Record<
 	gaming: {resolution: 'ultra', frameRate: 60},
 	screenshare: {resolution: 'high', frameRate: 30},
 };
-const FREE_STREAMING_MODE_PRESETS: Record<
-	Exclude<StreamingMode, 'custom'>,
-	{
-		resolution: ScreenshareResolution;
-		frameRate: SupportedScreenShareFrameRate;
-	}
-> = {
-	gaming: {resolution: 'medium', frameRate: 30},
-	screenshare: {resolution: 'medium', frameRate: 30},
-};
 
 export interface BuiltScreenShareOptions {
 	captureOptions: ScreenShareCaptureOptions;
@@ -136,16 +142,22 @@ export interface ScreenShareBuildConfig {
 	};
 	preferredDisplaySurface?: 'window' | 'monitor';
 	useBrowserAudioPicker?: boolean;
+	cursor?: ScreenShareCursor;
+	excludeSystemAudio?: boolean;
 }
+
+export type ScreenShareCursor = 'always' | 'never' | 'auto';
 
 type ScreenShareVideoOptions = NonNullable<Exclude<ScreenShareCaptureOptions['video'], true>> & {
 	cursor?: 'always' | 'motion' | 'never';
 };
 
-function resolveScreenShareCursorCapture(
-	preferredDisplaySurface?: ScreenShareBuildConfig['preferredDisplaySurface'],
+export function resolveScreenShareCursorCapture(
+	setting: ScreenShareCursor,
+	displaySurface?: 'browser' | 'monitor' | 'window',
 ): 'always' | 'never' {
-	return preferredDisplaySurface === 'window' ? 'never' : 'always';
+	if (setting !== 'auto') return setting;
+	return displaySurface === 'window' ? 'never' : 'always';
 }
 
 function floorToEven(value: number): number {
@@ -188,7 +200,7 @@ export function buildScreenShareOptions(config: ScreenShareBuildConfig): BuiltSc
 	const {width, height, rung} = resolveEffectiveScreenShareDimensions(config.resolution, config.sourceDimensions);
 	const resolvedFrameRate = resolveScreenShareFrameRate(config.frameRate);
 	const video: ScreenShareVideoOptions = {
-		cursor: resolveScreenShareCursorCapture(config.preferredDisplaySurface),
+		cursor: resolveScreenShareCursorCapture(config.cursor ?? 'auto', config.preferredDisplaySurface),
 		...(config.preferredDisplaySurface ? {displaySurface: config.preferredDisplaySurface} : {}),
 	};
 	let windowAudio: 'system' | 'window' | 'exclude' = 'exclude';
@@ -202,7 +214,10 @@ export function buildScreenShareOptions(config: ScreenShareBuildConfig): BuiltSc
 			...(config.includeAudio ? {restrictOwnAudio: true} : {}),
 			selfBrowserSurface: 'include',
 			monitorTypeSurfaces: config.preferredDisplaySurface === 'window' ? 'exclude' : 'include',
-			systemAudio: config.includeAudio && config.useBrowserAudioPicker ? 'include' : 'exclude',
+			systemAudio:
+				config.includeAudio && config.useBrowserAudioPicker && config.excludeSystemAudio !== true
+					? 'include'
+					: 'exclude',
 			windowAudio,
 			resolution: {width, height, frameRate: resolvedFrameRate},
 			video,
@@ -220,34 +235,43 @@ export function buildScreenShareOptions(config: ScreenShareBuildConfig): BuiltSc
 	};
 }
 
-const FREE_TIER_FALLBACK_RESOLUTION: ScreenshareResolution = 'medium';
-const FREE_TIER_RESOLUTIONS: ReadonlyArray<ScreenshareResolution> = ['low_480p', 'medium'];
-const FREE_TIER_MAX_FRAME_RATE: SupportedScreenShareFrameRate = 30;
-
-function isFreeTierResolution(resolution: ScreenshareResolution): boolean {
-	return FREE_TIER_RESOLUTIONS.includes(resolution);
+export function capsAllowScreenShareResolution(caps: VideoQualityCaps, resolution: ScreenshareResolution): boolean {
+	return DIMENSIONS[resolution].height <= caps.screenShareMaxHeight;
 }
 
-function clampToFreeTier(
+export function capsAllowScreenShareFrameRate(caps: VideoQualityCaps, frameRate: number): boolean {
+	return frameRate <= caps.screenShareMaxFrameRate;
+}
+
+export function capScreenShareResolution(
+	caps: VideoQualityCaps,
 	resolution: ScreenshareResolution,
+): ScreenshareResolution {
+	let capped: ScreenshareResolution = BITRATE_RUNGS[0];
+	for (const candidate of BITRATE_RUNGS.slice(0, BITRATE_RUNGS.indexOf(resolution) + 1)) {
+		if (capsAllowScreenShareResolution(caps, candidate)) capped = candidate;
+	}
+	return capped;
+}
+
+export function maxScreenShareResolution(caps: VideoQualityCaps): ScreenshareResolution {
+	return capScreenShareResolution(caps, 'source');
+}
+
+function capScreenShareFrameRate(
+	caps: VideoQualityCaps,
 	frameRate: SupportedScreenShareFrameRate,
-): {
-	resolution: ScreenshareResolution;
-	frameRate: SupportedScreenShareFrameRate;
-} {
-	const cappedResolution: ScreenshareResolution = isFreeTierResolution(resolution)
-		? resolution
-		: FREE_TIER_FALLBACK_RESOLUTION;
-	const cappedFrameRate: SupportedScreenShareFrameRate =
-		frameRate > FREE_TIER_MAX_FRAME_RATE ? FREE_TIER_MAX_FRAME_RATE : frameRate;
-	return {resolution: cappedResolution, frameRate: cappedFrameRate};
+): SupportedScreenShareFrameRate {
+	return capsAllowScreenShareFrameRate(caps, frameRate)
+		? frameRate
+		: resolveScreenShareFrameRate(caps.screenShareMaxFrameRate);
 }
 
 export function resolveStreamingModeSettings(
 	mode: StreamingMode,
 	customResolution: ScreenshareResolution,
 	customFrameRate: number,
-	hasHigherQuality: boolean,
+	caps: VideoQualityCaps,
 ): {
 	resolution: ScreenshareResolution;
 	frameRate: SupportedScreenShareFrameRate;
@@ -255,11 +279,11 @@ export function resolveStreamingModeSettings(
 	const resolved =
 		mode === 'custom'
 			? {resolution: customResolution, frameRate: resolveScreenShareFrameRate(customFrameRate)}
-			: (hasHigherQuality ? STREAMING_MODE_PRESETS : FREE_STREAMING_MODE_PRESETS)[mode];
-	if (hasHigherQuality) {
-		return resolved;
-	}
-	return clampToFreeTier(resolved.resolution, resolved.frameRate);
+			: STREAMING_MODE_PRESETS[mode];
+	return {
+		resolution: capScreenShareResolution(caps, resolved.resolution),
+		frameRate: capScreenShareFrameRate(caps, resolved.frameRate),
+	};
 }
 
 export type ScreenShareContext = 'display' | 'app' | 'device';
@@ -271,28 +295,13 @@ export function normaliseStreamingModeForContext(mode: StreamingMode, context: S
 	return mode;
 }
 
-export function normaliseResolutionForContext(
-	resolution: ScreenshareResolution,
-	context: ScreenShareContext,
-	hasHigherQuality: boolean,
-): ScreenshareResolution {
-	if (!hasHigherQuality && !isFreeTierResolution(resolution)) {
-		return FREE_TIER_FALLBACK_RESOLUTION;
-	}
-	if (context === 'device' && resolution === 'source') {
-		return hasHigherQuality ? 'ultra' : FREE_TIER_FALLBACK_RESOLUTION;
-	}
-	return resolution;
-}
-
-const PREMIUM_SCREEN_SHARE_RESOLUTIONS: ReadonlyArray<ScreenshareResolution> = ['high', 'ultra', 'source'];
 const SENT_PIXEL_FILL_RATIO = 0.98;
 
 export interface ScreenShareQualityInput {
 	mode: StreamingMode;
 	storedResolution: ScreenshareResolution;
 	storedFrameRate: number;
-	entitled: boolean;
+	caps: VideoQualityCaps;
 	context: ScreenShareContext;
 }
 
@@ -302,6 +311,12 @@ export interface ScreenShareTargetInput extends ScreenShareQualityInput {
 	hintSetting: ScreenShareContentHint;
 	codec?: VideoCodec;
 	softwareEncoderClamp?: boolean;
+	screenRates?: ScreenShareRateSource;
+}
+
+export interface ScreenShareRateSource {
+	codec: FluxerVoiceScreenCodec | null;
+	options: (size: FluxerVoiceScreenSize) => ReadonlyArray<FluxerVoiceScreenRateOption>;
 }
 
 export interface ScreenShareTarget {
@@ -317,6 +332,8 @@ export interface ScreenShareTarget {
 	contentHint: ScreenShareCaptureOptions['contentHint'];
 	degradationPreference: NonNullable<TrackPublishOptions['degradationPreference']>;
 	softwareEncoderClamped: boolean;
+	screenRates: ReadonlyArray<FluxerVoiceScreenRateOption> | null;
+	screenRateCodec: FluxerVoiceScreenCodec | null;
 	presetOwned: boolean;
 	tierLimited: boolean;
 	deviceMapped: boolean;
@@ -342,6 +359,9 @@ export function resolveScreenShareDegradationPreference(
 }
 
 export function isH264SoftwareClamped(): boolean {
+	if (activeFluxerVoiceNativeScreenShare() !== null && ActiveScreenShareSource.getIngress() !== 'renderer')
+		return false;
+	if (isActiveRoomFluxerVoice()) return isWebCodecsH264HardwareAvailable() !== true;
 	return getH264HardwareProfilesSync()?.profiles.size === 0;
 }
 
@@ -373,8 +393,7 @@ function resolveEffectiveScreenShareQuality(input: ScreenShareQualityInput): {
 	frameRate: SupportedScreenShareFrameRate;
 } {
 	const mode = normaliseStreamingModeForContext(input.mode, input.context);
-	const resolution = normaliseResolutionForContext(input.storedResolution, input.context, input.entitled);
-	const settings = resolveStreamingModeSettings(mode, resolution, input.storedFrameRate, input.entitled);
+	const settings = resolveStreamingModeSettings(mode, input.storedResolution, input.storedFrameRate, input.caps);
 	return {mode, resolution: settings.resolution, frameRate: settings.frameRate};
 }
 
@@ -403,12 +422,15 @@ export function resolveScreenShareTarget(input: ScreenShareTargetInput): ScreenS
 	const configuredOnDisplay = resolveEffectiveScreenShareQuality({...input, context: 'display'});
 	const onDisplay = clamped ? clampToSoftwareH264Budget(configuredOnDisplay) : configuredOnDisplay;
 	const fit = resolveEffectiveScreenShareDimensions(effective.resolution, input.sourceDimensions);
-	const maxBitrate = computeScreenShareBitrateBps(fit.width * fit.height, fit.rung, effective.frameRate, input.bitrate);
+	const screenRates = input.screenRates?.options(fit) ?? null;
+	const frameRate =
+		screenRates === null ? effective.frameRate : capFluxerVoiceScreenFrameRate(effective.frameRate, screenRates);
+	const maxBitrate = computeScreenShareBitrateBps(fit.width * fit.height, fit.rung, frameRate, input.bitrate);
 	const contentHint = resolveScreenShareContentHint(effective.mode, input.hintSetting, input.context);
 	return {
 		mode: effective.mode,
 		resolution: effective.resolution,
-		frameRate: effective.frameRate,
+		frameRate,
 		context: input.context,
 		width: fit.width,
 		height: fit.height,
@@ -423,12 +445,13 @@ export function resolveScreenShareTarget(input: ScreenShareTargetInput): ScreenS
 			maxBitrate,
 		}),
 		softwareEncoderClamped: clamped,
+		screenRates,
+		screenRateCodec: input.screenRates?.codec ?? null,
 		presetOwned: effective.mode !== 'custom',
 		tierLimited:
-			!input.entitled &&
 			input.mode === 'custom' &&
-			(PREMIUM_SCREEN_SHARE_RESOLUTIONS.includes(input.storedResolution) ||
-				resolveScreenShareFrameRate(input.storedFrameRate) > FREE_TIER_MAX_FRAME_RATE),
+			(!capsAllowScreenShareResolution(input.caps, input.storedResolution) ||
+				!capsAllowScreenShareFrameRate(input.caps, resolveScreenShareFrameRate(input.storedFrameRate))),
 		deviceMapped:
 			effective.mode !== onDisplay.mode ||
 			effective.resolution !== onDisplay.resolution ||
@@ -439,6 +462,7 @@ export function resolveScreenShareTarget(input: ScreenShareTargetInput): ScreenS
 export interface ScreenShareLayeringInput {
 	codec: VideoCodec | undefined;
 	svcSetting: ScreenShareScalabilityModePreference | undefined;
+	hardwareEncoder: boolean;
 }
 
 export interface ScreenShareLayering {
@@ -450,9 +474,10 @@ export function resolveScreenShareLayering(input: ScreenShareLayeringInput): Scr
 	if (input.codec !== 'av1' && input.codec !== 'vp9') {
 		return {simulcast: false, scalabilityMode: undefined};
 	}
+	const singleLayer = input.svcSetting === 'single_layer' || (input.svcSetting === undefined && input.hardwareEncoder);
 	return {
 		simulcast: false,
-		scalabilityMode: input.svcSetting === 'single_layer' ? 'L1T1' : 'L1T3',
+		scalabilityMode: singleLayer ? 'L1T1' : 'L1T3',
 	};
 }
 
@@ -597,7 +622,7 @@ export function resolveScreenShareQualityPick(
 	const effective = resolveEffectiveScreenShareQuality(input);
 	const stored = resolveEffectiveScreenShareQuality({...input, mode: 'custom'});
 	if (pick.axis === 'resolution') {
-		if (normaliseResolutionForContext(pick.resolution, input.context, input.entitled) !== pick.resolution) return null;
+		if (!capsAllowScreenShareResolution(input.caps, pick.resolution)) return null;
 		if (pick.resolution === effective.resolution) return null;
 		return {
 			streamingMode: 'custom',
@@ -605,7 +630,7 @@ export function resolveScreenShareQualityPick(
 			...(stored.frameRate === effective.frameRate ? {} : {videoFrameRate: effective.frameRate}),
 		};
 	}
-	if (!input.entitled && pick.frameRate > FREE_TIER_MAX_FRAME_RATE) return null;
+	if (!capsAllowScreenShareFrameRate(input.caps, pick.frameRate)) return null;
 	if (pick.frameRate === effective.frameRate) return null;
 	return {
 		streamingMode: 'custom',

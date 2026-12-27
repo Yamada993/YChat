@@ -3,21 +3,13 @@
 package host
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
-)
-
-const (
-	OvercommitSetting = "vm.overcommit_memory = 1"
-	OvercommitFile    = "/etc/sysctl.d/61-fluxer-overcommit.conf"
-	OvercommitCommand = "echo '" + OvercommitSetting + "' | sudo tee " + OvercommitFile + " && sudo sysctl --system"
 )
 
 type OvercommitState int
@@ -29,7 +21,7 @@ const (
 	OvercommitLocked
 )
 
-var ErrOvercommitUnchanged = errors.New("vm.overcommit_memory didn't change")
+var errOvercommitUnchanged = errors.New("vm.overcommit_memory didn't change")
 
 var overcommitPath = "/proc/sys/vm/overcommit_memory"
 
@@ -60,15 +52,30 @@ func overcommitAt(path string, root bool) OvercommitState {
 	return OvercommitOff
 }
 
-func EnableOvercommit(ctx context.Context) error {
-	if _, err := output(ctx, false, "sh", "-c", "printf '"+OvercommitSetting+"\\n' > "+OvercommitFile); err != nil {
-		return err
+func FreeMemory() uint64 {
+	if runtime.GOOS != "linux" {
+		return 0
 	}
-	if _, err := output(ctx, false, "sysctl", "-p", OvercommitFile); err != nil {
-		return err
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
 	}
+	var free uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "MemAvailable:" && fields[0] != "SwapFree:" {
+			continue
+		}
+		if kb, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
+			free += kb << 10
+		}
+	}
+	return free
+}
+
+func overcommitChanged() error {
 	if s := Overcommit(); s == OvercommitOff || s == OvercommitLocked {
-		return fmt.Errorf("%w after sysctl -p %s", ErrOvercommitUnchanged, OvercommitFile)
+		return errOvercommitUnchanged
 	}
 	return nil
 }

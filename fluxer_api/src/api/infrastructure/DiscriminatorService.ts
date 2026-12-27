@@ -19,6 +19,7 @@ interface GenerateDiscriminatorParams {
 	username: string;
 	requestedDiscriminator?: number;
 	user?: User | null;
+	adminOverride?: boolean;
 }
 
 interface GenerateDiscriminatorResult {
@@ -38,6 +39,12 @@ interface ResolveUsernameChangeResult {
 	username: string;
 	discriminator: number;
 }
+
+const RANDOM_DISCRIMINATOR_BLOCKED_DIGITS = '88';
+
+const RANDOM_DISCRIMINATOR_BLOCKED: ReadonlyArray<number> = Array.from({length: 9999}, (_, index) => index + 1).filter(
+	(discriminator) => discriminator.toString().padStart(4, '0').includes(RANDOM_DISCRIMINATOR_BLOCKED_DIGITS),
+);
 
 class UsernameNotAvailableError extends BadRequestError {
 	constructor() {
@@ -76,7 +83,7 @@ export class DiscriminatorService {
 	}
 
 	async generateDiscriminator(params: GenerateDiscriminatorParams): Promise<GenerateDiscriminatorResult> {
-		const {username, requestedDiscriminator, user} = params;
+		const {username, requestedDiscriminator, user, adminOverride} = params;
 		const usernameLower = username.toLowerCase();
 		const lockKey = `discrim-lock:${usernameLower}`;
 		const lockToken = await this.acquireLockWithRetry(lockKey);
@@ -84,7 +91,7 @@ export class DiscriminatorService {
 			return {discriminator: -1, available: false};
 		}
 		try {
-			const allowCustomDiscriminator = await this.canUseCustomDiscriminator(user);
+			const allowCustomDiscriminator = adminOverride === true || (await this.canUseCustomDiscriminator(user));
 			if (allowCustomDiscriminator && requestedDiscriminator !== undefined) {
 				const isAvailable = await this.isDiscriminatorAvailable(usernameLower, requestedDiscriminator);
 				if (isAvailable) {
@@ -192,6 +199,9 @@ export class DiscriminatorService {
 			for (const reservedDiscriminator of NON_SELF_HOSTED_RESERVED_DISCRIMINATORS) {
 				allTaken.add(reservedDiscriminator);
 			}
+		}
+		for (const blockedDiscriminator of RANDOM_DISCRIMINATOR_BLOCKED) {
+			allTaken.add(blockedDiscriminator);
 		}
 		if (allTaken.size >= 9999) {
 			return -1;

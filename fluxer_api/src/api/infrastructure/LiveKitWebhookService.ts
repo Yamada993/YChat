@@ -2,42 +2,49 @@
 
 import type {ChannelID, GuildID} from '@app/api/BrandedTypes';
 import type {IGatewayService} from '@app/api/infrastructure/IGatewayService';
-import type {ILiveKitService} from '@app/api/infrastructure/ILiveKitService';
+import type {ILiveKitService, LiveKitParticipantRef} from '@app/api/infrastructure/ILiveKitService';
 import type {IVoiceRoomStore} from '@app/api/infrastructure/IVoiceRoomStore';
 import {SERVER_MUTE_ATTRIBUTE} from '@app/api/infrastructure/LiveKitService';
-import {isDMRoom, parseParticipantMetadataWithRaw, parseRoomName} from '@app/api/infrastructure/VoiceRoomContext';
+import {
+	isDMRoom,
+	isStageRelayMetadata,
+	parseParticipantMetadataWithRaw,
+	parseRoomName,
+	stageRoleOf,
+	stageRoomOf,
+} from '@app/api/infrastructure/VoiceRoomContext';
 import {Logger} from '@app/api/Logger';
+import type {StageWebhookBatcher} from '@app/api/stage/StageWebhookBatcher';
+import {
+	type VoiceParticipantEventRules,
+	VoiceParticipantEventService,
+	type VoiceParticipantSource,
+} from '@app/api/voice/VoiceParticipantEventService';
 import type {VoiceTopology} from '@app/api/voice/VoiceTopology';
-import type {WebhookEvent} from 'livekit-server-sdk';
+import {STAGE_ROLE_PARTICIPANT_ATTRIBUTE, StageParticipantRoles} from '@fluxer/constants/src/StageConstants';
+import type {ParticipantInfo, WebhookEvent} from 'livekit-server-sdk';
 import {TrackSource, WebhookReceiver} from 'livekit-server-sdk';
 
 const WEBHOOK_CLOCK_TOLERANCE_SECONDS = 60;
 
-interface SourceServer {
-	regionId: string;
-	serverId: string;
-}
-
 export const REXCTL_TEST_ROOM_PREFIX = 'rexctl-test-';
-
-interface VoiceWebhookParticipantContext {
-	readonly type: 'dm' | 'guild';
-	readonly channelId: ChannelID;
-	readonly guildId?: GuildID;
-}
 
 export class LiveKitWebhookService {
 	private receivers: Map<string, WebhookReceiver>;
-	private serversByKey: Map<string, Array<SourceServer>>;
+	private serversByKey: Map<string, Array<VoiceParticipantSource>>;
+	private participantEvents: VoiceParticipantEventService;
 
 	constructor(
 		private voiceRoomStore: IVoiceRoomStore,
-		private gatewayService: IGatewayService,
+		gatewayService: IGatewayService,
 		private liveKitService: ILiveKitService,
 		private voiceTopology: VoiceTopology,
+		private stageBatcher: StageWebhookBatcher | null = null,
+		private onStageSpeakerChange: ((guildId: GuildID, channelId: ChannelID) => void) | null = null,
 	) {
 		this.receivers = new Map();
 		this.serversByKey = new Map();
+		this.participantEvents = new VoiceParticipantEventService(gatewayService);
 		this.rebuildReceivers();
 		this.voiceTopology.registerSubscriber(() => this.rebuildReceivers());
 	}
@@ -109,7 +116,7 @@ export class LiveKitWebhookService {
 
 	private rebuildReceivers(): void {
 		const newReceivers = new Map<string, WebhookReceiver>();
-		const newServersByKey = new Map<string, Array<SourceServer>>();
+		const newServersByKey = new Map<string, Array<VoiceParticipantSource>>();
 		const regions = this.voiceTopology.getAllRegions();
 		for (const region of regions) {
 			const servers = this.voiceTopology.getServersForRegion(region.id);
@@ -134,7 +141,7 @@ export class LiveKitWebhookService {
 	private resolveSource(
 		apiKey: string,
 		raw: {region_id?: string; server_id?: string} | undefined,
-	): SourceServer | undefined {
+	): VoiceParticipantSource | undefined {
 		const servers = this.serversByKey.get(apiKey) ?? [];
 		if (servers.length === 1) {
 			return servers[0];
@@ -148,7 +155,7 @@ export class LiveKitWebhookService {
 	private async isFromPinnedServer(
 		guildId: GuildID | undefined,
 		channelId: ChannelID,
-		source: SourceServer | undefined,
+		source: VoiceParticipantSource | undefined,
 	): Promise<boolean> {
 		if (!source) {
 			return false;
@@ -169,178 +176,59 @@ export class LiveKitWebhookService {
 		return true;
 	}
 
-	async handleRoomFinished(event: WebhookEvent, apiKey: string): Promise<void> {
+	private participantRules(apiKey: string): VoiceParticipantEventRules {
+		return {
+			backend: 'livekit',
+			resolveSource: (raw) => this.resolveSource(apiKey, raw),
+			isFromPinnedServer: (guildId, channelId, source) => this.isFromPinnedServer(guildId, channelId, source),
+			deleteRoomServer: (guildId, channelId) => this.voiceRoomStore.deleteRoomServer(guildId, channelId),
+			locateParticipant: (params) => this.locateJoinedParticipant({apiKey, ...params}),
+			removeParticipant: (ref) => this.liveKitService.removeParticipant(ref),
+			setParticipantPermission: (params) => this.liveKitService.setParticipantPermission(params),
+			listParticipants: (params) => this.liveKitService.listParticipants(params),
+			onConfirmed: (context, raw) => {
+				if (stageRoleOf(raw) === StageParticipantRoles.SPEAKER && context.type === 'guild') {
+					this.onStageSpeakerChange?.(context.guildId, context.channelId);
+				}
+			},
+		};
+	}
+
+	private async handleRoomFinished(event: WebhookEvent, apiKey: string): Promise<void> {
 		if (event.event !== 'room_finished' || !event.room) {
 			return;
 		}
-		const roomName = event.room.name;
-		const context = parseRoomName(roomName);
-		if (!context) {
-			Logger.warn({roomName}, 'Unknown room name format');
+		const context = parseRoomName(event.room.name);
+		if (context && !isDMRoom(context) && context.shard > 0) {
 			return;
 		}
-		const guildId = isDMRoom(context) ? undefined : context.guildId;
-		Logger.debug(
-			{roomName, contextType: context.type, guildId: guildId?.toString(), channelId: context.channelId.toString()},
-			'Processing LiveKit room_finished event',
-		);
-		const servers = this.serversByKey.get(apiKey) ?? [];
-		if (servers.length === 0) {
-			return;
-		}
-		const pinned = await this.voiceRoomStore.getPinnedRoomServer(guildId, context.channelId);
-		if (
-			pinned &&
-			!servers.some((server) => server.regionId === pinned.regionId && server.serverId === pinned.serverId)
-		) {
-			Logger.debug(
-				{guildId: guildId?.toString(), channelId: context.channelId.toString(), pinnedServer: pinned.serverId},
-				'Ignoring LiveKit webhook from a server the room is not pinned to',
-			);
-			return;
-		}
-		await this.voiceRoomStore.deleteRoomServer(guildId, context.channelId);
-		Logger.debug(
-			{guildId: guildId?.toString(), channelId: context.channelId.toString()},
-			'Cleared voice room server pinning',
-		);
+		await this.participantEvents.handleRoomFinished(event.room.name, this.participantRules(apiKey));
 	}
 
 	private async handleParticipantJoined(event: WebhookEvent, apiKey: string): Promise<void> {
-		if (event.event !== 'participant_joined') {
+		if (event.event !== 'participant_joined' || !event.participant) {
 			return;
 		}
 		const {participant} = event;
-		if (!participant?.metadata) {
-			Logger.debug('Participant joined without metadata, skipping');
+		const roomName = event.room?.name ?? null;
+		const metadata = participant.metadata ?? '';
+		if (isStageRelayMetadata(metadata)) {
 			return;
 		}
-		const parsed = parseParticipantMetadataWithRaw(participant.metadata);
-		if (!parsed) {
-			Logger.warn({metadata: participant.metadata}, 'Failed to parse participant metadata');
+		const parsed = metadata ? parseParticipantMetadataWithRaw(metadata) : null;
+		if (parsed && this.routeStageParticipant('join', participant, parsed, roomName, apiKey)) {
 			return;
 		}
-		const {context, raw} = parsed;
-		const tokenNonce = raw.token_nonce;
-		const source = this.resolveSource(apiKey, raw);
-		if (
-			!source ||
-			!(await this.isFromPinnedServer(
-				context.type === 'guild' ? context.guildId : undefined,
-				context.channelId,
-				source,
-			))
-		) {
-			return;
-		}
-		Logger.debug(
+		await this.participantEvents.handleParticipantJoined(
 			{
-				type: context.type,
-				participantIdentity: participant.identity,
-				roomName: event.room?.name ?? null,
-				channelId: context.channelId.toString(),
-				guildId: context.type === 'guild' ? context.guildId.toString() : undefined,
-				connectionId: context.connectionId,
-				tokenNonce,
+				event: event.event,
+				room: roomName,
+				identity: participant.identity,
+				metadata,
+				permission: participant.permission,
 			},
-			'Processing LiveKit participant_joined event',
+			this.participantRules(apiKey),
 		);
-		try {
-			const guildId = context.type === 'guild' ? context.guildId : undefined;
-			Logger.debug(
-				{
-					type: context.type,
-					guildId: guildId?.toString(),
-					channelId: context.channelId.toString(),
-					connectionId: context.connectionId,
-					participantIdentity: participant.identity,
-				},
-				'LiveKit participant_joined - confirming voice connection',
-			);
-			const result = await this.gatewayService.confirmVoiceConnection({
-				guildId,
-				channelId: context.channelId,
-				connectionId: context.connectionId,
-				tokenNonce,
-			});
-			Logger.debug(
-				{
-					type: context.type,
-					guildId: guildId?.toString(),
-					channelId: context.channelId.toString(),
-					connectionId: context.connectionId,
-					success: result.success,
-					error: result.error,
-				},
-				'LiveKit voice connection confirm result',
-			);
-			if (!result.success) {
-				if (result.error === 'connection_not_found') {
-					Logger.warn(
-						{
-							type: context.type,
-							guildId: guildId?.toString(),
-							channelId: context.channelId.toString(),
-							connectionId: context.connectionId,
-							error: result.error,
-							participantIdentity: participant.identity,
-						},
-						'LiveKit participant_joined did not match gateway state; leaving participant connected',
-					);
-					return;
-				}
-				Logger.warn(
-					{
-						type: context.type,
-						guildId: guildId?.toString(),
-						channelId: context.channelId.toString(),
-						connectionId: context.connectionId,
-						error: result.error,
-						participantIdentity: participant.identity,
-					},
-					'LiveKit participant_joined rejected - disconnecting participant',
-				);
-				try {
-					await this.liveKitService.disconnectParticipant({
-						guildId,
-						channelId: context.channelId,
-						userId: context.userId,
-						connectionId: context.connectionId,
-						regionId: source.regionId,
-						serverId: source.serverId,
-					});
-				} catch (disconnectError) {
-					Logger.error({error: disconnectError}, 'Failed to disconnect rejected participant');
-				}
-				return;
-			}
-		} catch (error) {
-			Logger.error({error, type: context.type}, 'Error processing participant_joined');
-		}
-	}
-
-	private async isParticipantStillInRoom(params: {
-		participantIdentity: string;
-		context: VoiceWebhookParticipantContext;
-		source: SourceServer;
-	}): Promise<'present' | 'absent' | 'unknown'> {
-		const {participantIdentity, context} = params;
-		const guildId = context.type === 'guild' ? context.guildId : undefined;
-		const {regionId, serverId} = params.source;
-		const result = await this.liveKitService.listParticipants({
-			guildId,
-			channelId: context.channelId,
-			regionId,
-			serverId,
-		});
-		if (result.status === 'error') {
-			Logger.warn(
-				{errorCode: result.errorCode, retryable: result.retryable, participantIdentity},
-				'Cannot determine participant presence due to LiveKit lookup failure',
-			);
-			return 'unknown';
-		}
-		return result.participants.some((p) => p.identity === participantIdentity) ? 'present' : 'absent';
 	}
 
 	private async handleParticipantLeft(event: WebhookEvent, apiKey: string): Promise<void> {
@@ -348,96 +236,68 @@ export class LiveKitWebhookService {
 			return;
 		}
 		const {participant} = event;
-		if (!participant?.metadata) {
-			Logger.debug('Participant left without metadata, skipping');
-			return;
+		if (participant?.metadata) {
+			if (isStageRelayMetadata(participant.metadata)) {
+				return;
+			}
+			const parsed = parseParticipantMetadataWithRaw(participant.metadata);
+			if (parsed) {
+				if (this.routeStageParticipant('leave', participant, parsed, event.room?.name ?? null, apiKey)) {
+					return;
+				}
+				const {context, raw} = parsed;
+				if (context.type === 'guild' && stageRoleOf(raw) !== undefined) {
+					this.onStageSpeakerChange?.(context.guildId, context.channelId);
+					if (stageRoleOf(raw) === StageParticipantRoles.AUDIENCE) {
+						this.stageBatcher?.releaseRoom(context.channelId, context.connectionId);
+					}
+				}
+			}
 		}
-		const parsed = parseParticipantMetadataWithRaw(participant.metadata);
-		if (!parsed) {
-			Logger.warn({metadata: participant.metadata}, 'Failed to parse participant metadata');
-			return;
-		}
-		const {context, raw} = parsed;
-		const source = this.resolveSource(apiKey, raw);
-		Logger.debug(
+		await this.participantEvents.handleParticipantLeft(
 			{
-				type: context.type,
-				participantIdentity: participant.identity,
-				roomName: event.room?.name ?? null,
-				channelId: context.channelId.toString(),
-				guildId: context.type === 'guild' ? context.guildId.toString() : undefined,
-				userId: context.userId.toString(),
-				connectionId: context.connectionId,
+				event: event.event,
+				room: event.room?.name ?? null,
+				identity: participant?.identity ?? '',
+				metadata: participant?.metadata ?? '',
+				permission: participant?.permission,
 			},
-			`Processing LiveKit ${event.event} event`,
+			this.participantRules(apiKey),
 		);
-		try {
-			const guildIdForPin = context.type === 'guild' ? context.guildId : undefined;
-			if (!source || !(await this.isFromPinnedServer(guildIdForPin, context.channelId, source))) {
-				return;
-			}
-			const presenceStatus = await this.isParticipantStillInRoom({
-				participantIdentity: participant.identity,
-				context,
-				source,
-			});
-			if (presenceStatus === 'present') {
-				Logger.warn(
-					{
-						type: context.type,
-						participantIdentity: participant.identity,
-						channelId: context.channelId.toString(),
-						guildId: context.type === 'guild' ? context.guildId.toString() : undefined,
-						connectionId: context.connectionId,
-					},
-					'Ignoring stale participant_left event because participant is still present in room',
-				);
-				return;
-			}
-			if (presenceStatus === 'unknown') {
-				Logger.warn(
-					{
-						type: context.type,
-						participantIdentity: participant.identity,
-						channelId: context.channelId.toString(),
-						guildId: context.type === 'guild' ? context.guildId.toString() : undefined,
-						connectionId: context.connectionId,
-					},
-					'Skipping participant_left disconnect because participant presence is uncertain',
-				);
-				return;
-			}
-			const guildId = context.type === 'guild' ? context.guildId : undefined;
-			Logger.info(
-				{
-					type: context.type,
-					guildId: guildId?.toString(),
-					userId: context.userId.toString(),
-					channelId: context.channelId.toString(),
-					connectionId: context.connectionId,
-				},
-				'LiveKit participant_left - disconnecting voice user',
+	}
+
+	private async locateJoinedParticipant(params: {
+		apiKey: string;
+		roomName: string | null;
+		identity: string;
+		metadata: string;
+	}): Promise<Array<LiveKitParticipantRef>> {
+		const {apiKey, roomName, identity, metadata} = params;
+		const servers = this.serversByKey.get(apiKey) ?? [];
+		if (roomName === null || servers.length === 0) {
+			Logger.warn(
+				{participantIdentity: identity, roomName, serverCount: servers.length},
+				'Cannot determine where to disconnect LiveKit participant',
 			);
-			const result = await this.gatewayService.disconnectVoiceUserIfInChannel({
-				guildId,
-				channelId: context.channelId,
-				userId: context.userId,
-				connectionId: context.connectionId,
-			});
-			Logger.debug(
-				{
-					type: context.type,
-					guildId: guildId?.toString(),
-					userId: context.userId.toString(),
-					channelId: context.channelId.toString(),
-					connectionId: context.connectionId,
-					result,
-				},
-				'LiveKit participant_left voice disconnect result',
-			);
-		} catch (error) {
-			Logger.error({error, type: context.type}, 'Error processing participant_left');
+			return [];
 		}
+		const refs = servers.map((server) => ({
+			regionId: server.regionId,
+			serverId: server.serverId,
+			roomName,
+			identity,
+		}));
+		if (refs.length === 1) {
+			return refs;
+		}
+		const located: Array<LiveKitParticipantRef> = [];
+		for (const ref of refs) {
+			const result = await this.liveKitService.getParticipant(ref);
+			if (result.status === 'ok' && result.participant?.metadata === metadata) {
+				located.push(ref);
+			}
+		}
+		return located;
 	}
 
 	private async handleTrackPublished(event: WebhookEvent, apiKey: string): Promise<void> {
@@ -449,6 +309,9 @@ export class LiveKitWebhookService {
 			return;
 		}
 		if (participant.attributes[SERVER_MUTE_ATTRIBUTE] !== 'true') {
+			return;
+		}
+		if (participant.attributes?.[STAGE_ROLE_PARTICIPANT_ATTRIBUTE] === StageParticipantRoles.AUDIENCE) {
 			return;
 		}
 		const parsed = parseParticipantMetadataWithRaw(participant.metadata);
@@ -475,6 +338,36 @@ export class LiveKitWebhookService {
 			serverId: source.serverId,
 			trackSid: track.sid,
 		});
+	}
+
+	private routeStageParticipant(
+		kind: 'join' | 'leave',
+		participant: ParticipantInfo,
+		parsed: NonNullable<ReturnType<typeof parseParticipantMetadataWithRaw>>,
+		roomName: string | null,
+		apiKey: string,
+	): boolean {
+		const {context, raw} = parsed;
+		const role = participant.attributes?.[STAGE_ROLE_PARTICIPANT_ATTRIBUTE] ?? stageRoleOf(raw);
+		if (role !== StageParticipantRoles.AUDIENCE || context.type !== 'guild' || this.stageBatcher === null) {
+			return false;
+		}
+		const source = this.resolveSource(apiKey, raw);
+		const entry = {
+			guildId: context.guildId,
+			channelId: context.channelId,
+			userId: context.userId,
+			connectionId: context.connectionId,
+			room: roomName ?? stageRoomOf(raw) ?? '',
+			regionId: source?.regionId ?? null,
+			serverId: source?.serverId ?? null,
+		};
+		if (kind === 'join') {
+			this.stageBatcher.enqueueJoin(entry);
+		} else {
+			this.stageBatcher.enqueueLeave(entry);
+		}
+		return true;
 	}
 
 	async processEvent(data: {event: WebhookEvent; apiKey: string}): Promise<void> {

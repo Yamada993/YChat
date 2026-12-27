@@ -46,6 +46,44 @@ function withStripeLegacyPrices(
 	};
 }
 
+describe('buildAPIConfigFromMaster media proxy keys', () => {
+	let master: MasterConfig;
+	beforeAll(async () => {
+		master = await loadConfig();
+	});
+
+	function withMediaProxyKeys(internalKeys: Array<string>, urlSigningKeys: Array<string>): MasterConfig {
+		return {
+			...master,
+			services: {
+				...master.services,
+				media_proxy: {
+					...master.services.media_proxy,
+					secret_key: 'legacy-media-secret',
+					internal_keys: internalKeys,
+					url_signing_keys: urlSigningKeys,
+				},
+			},
+		};
+	}
+
+	it('uses the single key for both jobs until the key rings are set', () => {
+		const config = buildAPIConfigFromMaster(withMediaProxyKeys([], []));
+		expect(config.mediaProxy.internalKey).toBe('legacy-media-secret');
+		expect(config.mediaProxy.urlSigningKey).toBe('legacy-media-secret');
+	});
+
+	it('calls with the newest internal key and signs with the newest URL key', () => {
+		const internal = 'i'.repeat(32);
+		const url = 'u'.repeat(32);
+		const config = buildAPIConfigFromMaster(
+			withMediaProxyKeys([`k2:${internal}`, `legacy:${'l'.repeat(32)}`], [`u2:${url}`]),
+		);
+		expect(config.mediaProxy.internalKey).toBe(internal);
+		expect(config.mediaProxy.urlSigningKey).toBe(url);
+	});
+});
+
 describe('buildAPIConfigFromMaster upload relay secret', () => {
 	let master: MasterConfig;
 	beforeAll(async () => {
@@ -81,7 +119,7 @@ describe('buildAPIConfigFromMaster stripe legacy prices', () => {
 		const legacyPrices = {
 			monthly_brl: ['price_retired_monthly_brl'],
 			yearly_brl: ['price_retired_yearly_brl_a', 'price_retired_yearly_brl_b'],
-			monthly_try: ['price_1TMYpdFPC94Os7FdZVRx98Up'],
+			monthly_try: ['price_legacy_monthly_try'],
 		};
 		expect(buildAPIConfigFromMaster(withStripeLegacyPrices(master, legacyPrices)).stripe.legacyPrices).toEqual(
 			legacyPrices,
@@ -96,13 +134,13 @@ describe('buildAPIConfigFromMaster stripe legacy prices', () => {
 				stripe: {
 					...master.integrations.stripe,
 					prices: undefined,
-					legacy_prices: {monthly_try: ['price_1TMYpdFPC94Os7FdZVRx98Up']},
+					legacy_prices: {monthly_try: ['price_legacy_monthly_try']},
 				},
 			},
 		};
 		const config = buildAPIConfigFromMaster(withoutPrices);
 		expect(config.stripe.prices).toBeUndefined();
-		expect(config.stripe.legacyPrices).toEqual({monthly_try: ['price_1TMYpdFPC94Os7FdZVRx98Up']});
+		expect(config.stripe.legacyPrices).toEqual({monthly_try: ['price_legacy_monthly_try']});
 	});
 
 	it('leaves the retired price map undefined when master config does not set one', () => {
@@ -136,6 +174,48 @@ describe('buildAPIConfigFromMaster optional outbound lookups', () => {
 	});
 });
 
+function withAgePolicy(
+	master: MasterConfig,
+	selfHosted: boolean,
+	agePolicy: MasterConfig['instance']['age_policy'],
+): MasterConfig {
+	return {...master, instance: {...master.instance, self_hosted: selfHosted, age_policy: agePolicy}};
+}
+
+describe('buildAPIConfigFromMaster regional age policy', () => {
+	let master: MasterConfig;
+	beforeAll(async () => {
+		master = await loadConfig();
+	});
+
+	it('restricts the UK and Brazil on the hosted service by default', () => {
+		expect(buildAPIConfigFromMaster(withAgePolicy(master, false, {})).instance.agePolicy).toEqual({
+			restricted: [
+				{countryCode: 'GB', regionCode: null},
+				{countryCode: 'BR', regionCode: null},
+			],
+		});
+	});
+
+	it('applies no regional age policy on a self-hosted instance by default', () => {
+		expect(buildAPIConfigFromMaster(withAgePolicy(master, true, {})).instance.agePolicy).toEqual({
+			restricted: [],
+		});
+	});
+
+	it('applies only the regions a self-hosted operator chooses', () => {
+		expect(
+			buildAPIConfigFromMaster(withAgePolicy(master, true, {restricted_regions: ['DE']})).instance.agePolicy,
+		).toEqual({restricted: [{countryCode: 'DE', regionCode: null}]});
+	});
+
+	it('lets the hosted service switch the policy off', () => {
+		expect(buildAPIConfigFromMaster(withAgePolicy(master, false, {enabled: false})).instance.agePolicy).toEqual({
+			restricted: [],
+		});
+	});
+});
+
 async function trustedCallersFromEnv(env: Record<string, string>) {
 	for (const [key, value] of Object.entries(env)) {
 		vi.stubEnv(key, value);
@@ -146,7 +226,6 @@ async function trustedCallersFromEnv(env: Record<string, string>) {
 
 describe('buildAPIConfigFromMaster trusted callers', () => {
 	const bugsKey = 'b'.repeat(32);
-	const donationKey = 'd'.repeat(32);
 
 	test('reads callers from FLUXER_API_TRUSTED_CALLERS', async () => {
 		const callers = await trustedCallersFromEnv({
@@ -155,34 +234,6 @@ describe('buildAPIConfigFromMaster trusted callers', () => {
 			]),
 		});
 		expect(callers).toEqual([{name: 'bugs', key: bugsKey, buckets: ['oauth:token', 'oauth:revoke']}]);
-	});
-
-	test('turns FLUXER_API_DONATION_PROXY_KEY into a caller scoped to the donation and Operator Pass buckets', async () => {
-		const callers = await trustedCallersFromEnv({FLUXER_API_DONATION_PROXY_KEY: donationKey});
-		expect(callers).toEqual([
-			{
-				name: 'donation',
-				key: donationKey,
-				buckets: [
-					'donation:request_link',
-					'donation:manage',
-					'donation:checkout',
-					'operator_pass:waitlist_challenge',
-					'operator_pass:waitlist',
-					'operator_pass:waitlist_confirm',
-					'operator_pass:waitlist_followup',
-					'operator_pass:waitlist_unsubscribe',
-				],
-			},
-		]);
-	});
-
-	test('keeps both forms side by side', async () => {
-		const callers = await trustedCallersFromEnv({
-			FLUXER_API_DONATION_PROXY_KEY: donationKey,
-			FLUXER_API_TRUSTED_CALLERS: JSON.stringify([{name: 'bugs', key: bugsKey, buckets: ['oauth:token']}]),
-		});
-		expect(callers.map((caller) => caller.name)).toEqual(['bugs', 'donation']);
 	});
 
 	test('tolerates bucket names and fields this build does not know', async () => {

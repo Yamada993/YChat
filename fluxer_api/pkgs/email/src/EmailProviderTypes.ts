@@ -20,6 +20,7 @@ export interface EmailConfig {
 
 export interface EmailMessage {
 	to: string;
+	templateKey?: string;
 	from: {
 		email: string;
 		name: string;
@@ -29,7 +30,6 @@ export interface EmailMessage {
 	text: string;
 	html?: string;
 	headers?: Record<string, string>;
-	listUnsubscribe?: EmailListUnsubscribe;
 	attachments?: ReadonlyArray<EmailAttachment>;
 }
 
@@ -39,18 +39,16 @@ export interface EmailAttachment {
 	contentType: string;
 }
 
-export interface EmailListUnsubscribe {
-	url: string;
-	post: boolean;
-}
+export type EmailRelay = 'primary' | 'standby' | 'fallback_domain';
+
+export type EmailFailureScope = 'recipient' | 'relay';
+
+export type EmailSendResult =
+	| {ok: true; replyCode: string; relay: EmailRelay}
+	| {ok: false; replyCode: string; errorCode: string; scope: EmailFailureScope; relay: EmailRelay};
 
 export interface IEmailProvider {
-	sendEmail(message: EmailMessage): Promise<boolean>;
-	openBulk?(): IBulkEmailProvider;
-}
-
-export interface IBulkEmailProvider extends IEmailProvider {
-	close(): Promise<void>;
+	sendEmail(message: EmailMessage): Promise<EmailSendResult>;
 }
 
 export interface UserBouncedEmailChecker {

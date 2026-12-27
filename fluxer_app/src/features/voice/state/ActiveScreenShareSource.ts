@@ -5,18 +5,33 @@ import type {
 	StreamSettingsShareContext,
 	WindowShareAudioScope,
 } from '@app/features/voice/utils/StreamSettingsUpdatePolicy';
+import {
+	EMPTY_FLUXER_VOICE_DISPLAY_RATE,
+	type FluxerVoiceDisplayRate,
+	retargetFluxerVoiceDisplayRate,
+	sampleFluxerVoiceDisplayRate,
+} from '@fluxer/voice_client';
 import type {TrackPublishOptions} from 'livekit-client';
 import {makeAutoObservable} from 'mobx';
 
+export type ScreenSharePortalSurface = 'window' | 'monitor';
+
 interface ActiveScreenShareSourceOptions {
 	readonly isOwnWindow?: boolean;
+	readonly portalSurface?: ScreenSharePortalSurface | null;
+	readonly sourceName?: string | null;
 }
 
 export type PublishedScreenShareSource = 'web' | 'wayland' | 'device' | 'app' | 'display';
 
+export type ScreenShareIngress = 'native' | 'renderer';
+
 class ActiveScreenShareSource {
 	sourceId: string | null = null;
 	ownWindow = false;
+	portalWindowShare = false;
+	portalSurface: ScreenSharePortalSurface | null = null;
+	sourceName: string | null = null;
 	publishedSource: PublishedScreenShareSource | null = null;
 	windowAudioScope: WindowShareAudioScope = 'window';
 	pendingWindowAudioScope: WindowShareAudioScope | null = null;
@@ -26,6 +41,10 @@ class ActiveScreenShareSource {
 	softwareEncoderClamped = false;
 	limit: ScreenShareLimitClass | null = null;
 	encoding = false;
+	displayRate: FluxerVoiceDisplayRate = EMPTY_FLUXER_VOICE_DISPLAY_RATE;
+	loweredFrameRate: number | null = null;
+	ingress: ScreenShareIngress | null = null;
+	screenCastPortalMissing = false;
 
 	constructor() {
 		makeAutoObservable(this, {}, {autoBind: true});
@@ -39,6 +58,15 @@ class ActiveScreenShareSource {
 		this.publishedSource = publishedSource;
 		this.sourceId = sourceId;
 		this.ownWindow = sourceId !== null && options.isOwnWindow === true;
+		this.portalWindowShare = publishedSource === 'wayland' && options.portalSurface === 'window';
+		this.portalSurface = publishedSource === 'wayland' ? (options.portalSurface ?? null) : null;
+		this.sourceName = options.sourceName?.trim() || null;
+		this.retargetDisplayRate();
+	}
+
+	private retargetDisplayRate(): void {
+		const source = this.publishedSource === null ? null : `${this.publishedSource}:${this.sourceId ?? ''}`;
+		this.displayRate = retargetFluxerVoiceDisplayRate(this.displayRate, this.target?.frameRate ?? null, source);
 	}
 
 	getSourceId(): string | null {
@@ -51,6 +79,14 @@ class ActiveScreenShareSource {
 
 	getPublishedSource(): PublishedScreenShareSource | null {
 		return this.publishedSource;
+	}
+
+	getPortalSurface(): ScreenSharePortalSurface | null {
+		return this.portalSurface;
+	}
+
+	getSourceName(): string | null {
+		return this.sourceName;
 	}
 
 	setSourceDimensions(dimensions: {width: number; height: number} | null): void {
@@ -68,6 +104,8 @@ class ActiveScreenShareSource {
 			this.softwareEncoderClamped = false;
 			this.limit = null;
 			this.encoding = false;
+			this.displayRate = EMPTY_FLUXER_VOICE_DISPLAY_RATE;
+			this.loweredFrameRate = null;
 			return;
 		}
 		const degradationPreference = this.frozenDegradationPreference ?? target.degradationPreference;
@@ -75,6 +113,7 @@ class ActiveScreenShareSource {
 		this.softwareEncoderClamped = this.softwareEncoderClamped || target.softwareEncoderClamped;
 		this.target = {...target, degradationPreference};
 		this.encoding = false;
+		this.retargetDisplayRate();
 	}
 
 	setEncoding(encoding: boolean): void {
@@ -87,6 +126,22 @@ class ActiveScreenShareSource {
 
 	getLimit(): ScreenShareLimitClass | null {
 		return this.limit;
+	}
+
+	recordDisplayFrameRate(requestedFrameRate: number | null, reportedFrameRate: number | undefined): void {
+		this.displayRate = sampleFluxerVoiceDisplayRate(this.displayRate, requestedFrameRate, reportedFrameRate);
+	}
+
+	getDisplayFrameRate(): number | null {
+		return this.displayRate.frameRate;
+	}
+
+	setLoweredFrameRate(frameRate: number | null): void {
+		this.loweredFrameRate = frameRate;
+	}
+
+	getLoweredFrameRate(): number | null {
+		return this.loweredFrameRate;
 	}
 
 	isSoftwareEncoderClamped(): boolean {
@@ -117,8 +172,24 @@ class ActiveScreenShareSource {
 		this.pendingWindowAudioScope = null;
 	}
 
+	setIngress(ingress: ScreenShareIngress | null): void {
+		this.ingress = ingress;
+	}
+
+	getIngress(): ScreenShareIngress | null {
+		return this.ingress;
+	}
+
+	markScreenCastPortalMissing(): void {
+		this.screenCastPortalMissing = true;
+	}
+
+	isScreenCastPortalMissing(): boolean {
+		return this.screenCastPortalMissing;
+	}
+
 	getShareContext(): StreamSettingsShareContext | null {
-		if (this.publishedSource === 'app') return 'app';
+		if (this.publishedSource === 'app' || this.portalWindowShare) return 'app';
 		if (this.publishedSource === 'device') return 'device';
 		if (this.publishedSource === null) return null;
 		return 'display';
@@ -127,6 +198,9 @@ class ActiveScreenShareSource {
 	clear(): void {
 		this.sourceId = null;
 		this.ownWindow = false;
+		this.portalWindowShare = false;
+		this.portalSurface = null;
+		this.sourceName = null;
 		this.publishedSource = null;
 		this.windowAudioScope = 'window';
 		this.pendingWindowAudioScope = null;
@@ -136,6 +210,9 @@ class ActiveScreenShareSource {
 		this.softwareEncoderClamped = false;
 		this.limit = null;
 		this.encoding = false;
+		this.displayRate = EMPTY_FLUXER_VOICE_DISPLAY_RATE;
+		this.loweredFrameRate = null;
+		this.ingress = null;
 	}
 }
 

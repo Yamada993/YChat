@@ -10,6 +10,7 @@ const STATIC_CDN_ENDPOINT_PLACEHOLDER = '{{STATIC_CDN_ENDPOINT}}';
 const FONT_LICENSE_FILES = [
 	{source: 'NOTICE.md', asset: 'assets/fonts-NOTICE.txt'},
 	{source: 'LICENSE-IBM-PLEX.txt', asset: 'assets/fonts-LICENSE-IBM-PLEX.txt'},
+	{source: 'LICENSE-NOTO-SANS-BENGALI.txt', asset: 'assets/fonts-LICENSE-NOTO-SANS-BENGALI.txt'},
 ];
 
 const WASM_LICENSE_FILES = [
@@ -22,6 +23,11 @@ const WASM_LICENSE_FILES = [
 	{source: 'libfluxwebp/PATENTS-LIBWEBP.txt', asset: 'assets/libfluxwebp-PATENTS-LIBWEBP.txt'},
 	{source: 'libfluxwebp/LICENSE-LIBWEBP-SYS.txt', asset: 'assets/libfluxwebp-LICENSE-LIBWEBP-SYS.txt'},
 	{source: 'libfluxwebp/simd/LICENSE', asset: 'assets/libfluxwebp-LICENSE-EMSCRIPTEN.txt'},
+];
+
+const VOICE_WASM_LICENSE_FILES = [
+	{source: 'client-core/NOTICE.md', asset: 'assets/libfluxvoice-NOTICE.txt'},
+	{source: 'protocol/LICENSE-WEBRTC.txt', asset: 'assets/libfluxvoice-LICENSE-WEBRTC.txt'},
 ];
 
 function resolveStaticCdnEndpoint(staticCdnEndpoint) {
@@ -40,7 +46,7 @@ function generateManifest(staticCdnEndpoint) {
 		start_url: '/app',
 		display: 'standalone',
 		orientation: 'portrait-primary',
-		theme_color: '#4641D9',
+		theme_color: '#1a181e',
 		background_color: '#2b2d31',
 		categories: ['social', 'communication'],
 		lang: 'en',
@@ -102,6 +108,7 @@ class StaticFilesPlugin {
 		this.staticCdnEndpoint = options.staticCdnEndpoint;
 		this.fontsDir = options.fontsDir;
 		this.wasmCratesDir = options.wasmCratesDir;
+		this.voiceCratesDir = options.voiceCratesDir;
 	}
 
 	emitLicenseFiles(compilation, dir, files, subject) {
@@ -156,6 +163,7 @@ class StaticFilesPlugin {
 						'NOTICE.md',
 					);
 					this.emitLicenseFiles(compilation, this.wasmCratesDir, WASM_LICENSE_FILES, 'WebAssembly modules');
+					this.emitLicenseFiles(compilation, this.voiceCratesDir, VOICE_WASM_LICENSE_FILES, 'voice WebAssembly module');
 				},
 			);
 		});

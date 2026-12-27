@@ -11,7 +11,7 @@ const OUT_DIR = join(API_ROOT, 'dist');
 const WORKSPACE_PREFIXES = ['@app/', '@pkgs/', '@fluxer/'];
 const BUNDLED_LOCALES_DIR = './locales/';
 const LOCALE_CATALOGS = {
-	errors: join(API_ROOT, '../packages/errors/src/i18n/weblate/locales'),
+	errors: join(API_ROOT, '../fluxer_common/js/fluxer-errors/src/i18n/weblate/locales'),
 	email: join(API_ROOT, 'pkgs/email/src/email_i18n/weblate/locales'),
 	content: join(API_ROOT, 'src/api/content_i18n/weblate/locales'),
 };
@@ -45,7 +45,11 @@ const workspacePlugin = {
 rmSync(OUT_DIR, {recursive: true, force: true});
 
 await build({
-	entryPoints: [join(API_ROOT, 'src/AppEntrypoint.ts'), join(API_ROOT, 'src/WorkerEntrypoint.ts')],
+	entryPoints: [
+		join(API_ROOT, 'src/AppEntrypoint.ts'),
+		join(API_ROOT, 'src/WorkerEntrypoint.ts'),
+		join(API_ROOT, 'src/MigrateEntrypoint.ts'),
+	],
 	outdir: OUT_DIR,
 	bundle: true,
 	platform: 'node',
@@ -57,7 +61,9 @@ await build({
 	sourcesContent: false,
 	logLevel: 'info',
 	banner: {js: '// SPDX-License-Identifier: AGPL-3.0-or-later'},
-	define: {FLUXER_BUNDLED_LOCALES_DIR: JSON.stringify(BUNDLED_LOCALES_DIR)},
+	define: {
+		FLUXER_BUNDLED_LOCALES_DIR: JSON.stringify(BUNDLED_LOCALES_DIR),
+	},
 	plugins: [workspacePlugin],
 });
 
@@ -82,6 +88,6 @@ if (undeclaredDependencies.size > 0) {
 	const names = [...undeclaredDependencies].sort().join(', ');
 	throw new Error(
 		`The bundle imports packages that fluxer_api does not declare as dependencies: ${names}. ` +
-			'Workspace packages keep their own node_modules, so the bundle cannot reach them from fluxer_api.',
+			'Workspace packages keep their own node_modules, so the bundle cannot resolve them from fluxer_api.',
 	);
 }

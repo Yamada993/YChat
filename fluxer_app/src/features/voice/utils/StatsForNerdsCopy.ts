@@ -5,6 +5,7 @@ import {
 	getCachedDesktopTroubleshootingSettings,
 	getDesktopTroubleshootingSettings,
 } from '@app/features/devtools/utils/DesktopTroubleshootingUtils';
+import MediaPermission from '@app/features/permissions/system/state/MediaPermission';
 import {
 	getElectronAPI,
 	getNativePlatform,
@@ -12,12 +13,21 @@ import {
 	supportsDesktopScreenShareAudioCapture,
 } from '@app/features/ui/utils/NativeUtils';
 import {collectVoiceSubscriptionDebugReport} from '@app/features/voice/diagnostics/VoiceSubscriptionDebugReport';
+import {
+	activeFluxerVoiceEngine,
+	activeFluxerVoiceMoves,
+	activeFluxerVoiceNativeHardwareEncoders,
+	activeFluxerVoiceSessionDiagnostics,
+	activeFluxerVoiceStageRole,
+	isActiveRoomFluxerVoice,
+} from '@app/features/voice/engine/fluxer_voice/FluxerVoiceRoomRegistry';
 import MediaEngine from '@app/features/voice/engine/MediaEngineFacade';
 import ScreenShareCodecNegotiation, {
 	getScreenShareCodecPreferenceOrder,
 } from '@app/features/voice/engine/ScreenShareCodecNegotiation';
 import {getNativeEngineAudioTrackPumpStats} from '@app/features/voice/engine/voice_screen_share_manager/NativeEngineAudioTrackPump';
 import {getPublishedScreenShareMaxBitrateBps} from '@app/features/voice/engine/voice_screen_share_manager/shared';
+import ActiveScreenShareSource from '@app/features/voice/state/ActiveScreenShareSource';
 import {ScreenShareWatchFailures} from '@app/features/voice/state/ScreenShareWatchFailures';
 import VoiceSettings from '@app/features/voice/state/VoiceSettings';
 import {
@@ -33,6 +43,8 @@ import {
 	loadGpuEncoderReport,
 	loadHardwareVideoEncodeProfiles,
 } from '@app/features/voice/utils/GpuEncoderCapabilities';
+import {lastMicrophoneAcquireFailure} from '@app/features/voice/utils/MicrophoneAcquireDiagnostics';
+import {needsMicrophoneDeviceNotice} from '@app/features/voice/utils/MicrophoneDeviceNotice';
 import {
 	getNativeAudioBridgeStats,
 	getNativeAudioCaptureDiagnosticState,
@@ -42,13 +54,24 @@ import {getDisplayShareEnvironment} from '@app/features/voice/utils/ScreenShareE
 import {getRecentScreenShares} from '@app/features/voice/utils/ScreenShareLifecycleLog';
 import {getScreenShareBitrateBps, resolveStreamingModeSettings} from '@app/features/voice/utils/ScreenShareOptions';
 import {getScreenShareDecodeFailures} from '@app/features/voice/utils/VideoDecoderCapabilities';
-import {hasHigherVideoQuality} from '@app/features/voice/utils/VideoQualityEntitlement';
+import {getVideoQualityCaps} from '@app/features/voice/utils/VideoQualityEntitlement';
+import {collectVoiceCallDiagnostics} from '@app/features/voice/utils/VoiceCallDiagnostics';
+import {VOICE_DIAGNOSTICS_SCHEMA_VERSION} from '@app/features/voice/utils/VoiceCallDiagnosticsModel';
+import {withoutPrivateVoiceFields} from '@app/features/voice/utils/VoiceDiagnosticsPrivacy';
 import {
 	buildVoiceStatsForNerdsPresentation,
 	collectScreenShareAudioPublicationDiagnostics,
 	type StatsForNerdsData,
 } from '@app/features/voice/utils/VoiceStatsForNerdsPresenter';
 import type {NativeAudioApplication, VirtmicNode} from '@app/types/electron.d';
+import type {FluxerVoiceMoveRecord, FluxerVoiceSessionDiagnostics} from '@fluxer/voice_client/livekit';
+import {
+	type FluxerVoiceStageRole,
+	type VoiceConnectTimelineSnapshot,
+	voiceConnectTimeline,
+} from '@fluxer/voice_client/support';
+import {sha256} from '@noble/hashes/sha2.js';
+import {bytesToHex, utf8ToBytes} from '@noble/hashes/utils.js';
 
 const SNAPSHOT_TIMEOUT_MS = 3000;
 const MAX_INCLUDED_TARGETS = 200;
@@ -92,22 +115,8 @@ async function withTimeout<T>(
 	}
 }
 
-async function hashString(value: string | null | undefined): Promise<string | null> {
-	if (!value) return null;
-	try {
-		const data = new TextEncoder().encode(value);
-		const digest = await crypto.subtle.digest('SHA-256', data);
-		return Array.from(new Uint8Array(digest))
-			.map((byte) => byte.toString(16).padStart(2, '0'))
-			.join('');
-	} catch {
-		let hash = 0;
-		for (let index = 0; index < value.length; index += 1) {
-			hash = (hash << 5) - hash + value.charCodeAt(index);
-			hash |= 0;
-		}
-		return `fallback-${Math.abs(hash).toString(16)}`;
-	}
+function hashString(value: string | null | undefined): string | null {
+	return value ? bytesToHex(sha256(utf8ToBytes(value))) : null;
 }
 
 async function queryPermission(name: string): Promise<string> {
@@ -131,18 +140,17 @@ async function collectMediaDevices(): Promise<Record<string, unknown>> {
 		return {
 			supported: true,
 			count: devices.length,
-			devices: await Promise.all(
-				devices.map(async (device) => ({
-					kind: device.kind,
-					label: device.label || '',
-					hasLabel: Boolean(device.label),
-					deviceIdHash: await hashString(device.deviceId),
-					deviceIdLength: device.deviceId?.length ?? 0,
-					groupIdHash: await hashString(device.groupId),
-					groupIdLength: device.groupId?.length ?? 0,
-					isDefaultDeviceId: device.deviceId === 'default',
-				})),
-			),
+			inputNeedsNotice: needsMicrophoneDeviceNotice(devices.filter((device) => device.kind === 'audioinput')),
+			devices: devices.map((device) => ({
+				kind: device.kind,
+				label: device.label || '',
+				hasLabel: Boolean(device.label),
+				deviceIdHash: hashString(device.deviceId),
+				deviceIdLength: device.deviceId?.length ?? 0,
+				groupIdHash: hashString(device.groupId),
+				groupIdLength: device.groupId?.length ?? 0,
+				isDefaultDeviceId: device.deviceId === 'default',
+			})),
 		};
 	} catch (error) {
 		return {supported: true, error: safeError(error)};
@@ -273,6 +281,22 @@ async function collectCodecMetadata(): Promise<Record<string, unknown>> {
 				? hardwareVideoEncodeProfiles
 				: describeHardwareVideoEncodeProfiles(hardwareVideoEncodeProfiles),
 		softwareVideoEncodeExpected: isSoftwareVideoEncodeExpectedSync(),
+		...collectNativeHardwareEncoders(),
+	};
+}
+
+function collectNativeHardwareEncoders(): {nativeHardwareEncoders?: Array<Record<string, unknown>>} {
+	const rows = activeFluxerVoiceNativeHardwareEncoders();
+	if (rows === null) return {};
+	return {
+		nativeHardwareEncoders: rows.map((row) => ({
+			backend: row.backend,
+			codec: row.codec,
+			encoder: row.encoder,
+			compiled: row.compiled,
+			device: row.device,
+			confirmed: row.confirmed,
+		})),
 	};
 }
 
@@ -281,14 +305,14 @@ async function collectVoiceSettingsMetadata(): Promise<Record<string, unknown>> 
 		VoiceSettings.getStreamingMode(),
 		VoiceSettings.getScreenshareResolution(),
 		VoiceSettings.getVideoFrameRate(),
-		hasHigherVideoQuality(),
+		getVideoQualityCaps(),
 	);
 	return {
-		inputDeviceIdHash: await hashString(VoiceSettings.getInputDeviceId()),
-		outputDeviceIdHash: await hashString(VoiceSettings.getOutputDeviceId()),
-		videoDeviceIdHash: await hashString(VoiceSettings.getVideoDeviceId()),
-		screenShareAudioDeviceIdHash: await hashString(VoiceSettings.getScreenShareAudioDeviceId()),
-		effectiveScreenShareAudioDeviceIdHash: await hashString(VoiceSettings.getEffectiveScreenShareAudioDeviceId()),
+		inputDeviceIdHash: hashString(VoiceSettings.getInputDeviceId()),
+		outputDeviceIdHash: hashString(VoiceSettings.getOutputDeviceId()),
+		videoDeviceIdHash: hashString(VoiceSettings.getVideoDeviceId()),
+		screenShareAudioDeviceIdHash: hashString(VoiceSettings.getScreenShareAudioDeviceId()),
+		effectiveScreenShareAudioDeviceIdHash: hashString(VoiceSettings.getEffectiveScreenShareAudioDeviceId()),
 		inputVolume: VoiceSettings.getInputVolume(),
 		outputVolume: VoiceSettings.getOutputVolume(),
 		...readVoiceInputDiagnostics(),
@@ -480,6 +504,11 @@ async function collectDesktopMetadata(): Promise<Record<string, unknown>> {
 	};
 }
 
+function loweredScreenShareFrameRate(): {loweredFrameRate?: number} {
+	const loweredFrameRate = ActiveScreenShareSource.getLoweredFrameRate();
+	return loweredFrameRate === null ? {} : {loweredFrameRate};
+}
+
 export function getSystemInfo(): StatsForNerdsData['system'] {
 	const nav = navigator as Navigator & {deviceMemory?: number};
 	const mem = (
@@ -501,7 +530,7 @@ export function collectStatsForNerdsSnapshot(): StatsForNerdsData {
 		VoiceSettings.getStreamingMode(),
 		VoiceSettings.getScreenshareResolution(),
 		VoiceSettings.getVideoFrameRate(),
-		hasHigherVideoQuality(),
+		getVideoQualityCaps(),
 	);
 	const localParticipant = MediaEngine.room?.localParticipant ?? null;
 	const voicePresentation = buildVoiceStatsForNerdsPresentation({
@@ -513,6 +542,7 @@ export function collectStatsForNerdsSnapshot(): StatsForNerdsData {
 		perTrackStats: MediaEngine.perTrackStats,
 		statsTimeSeries: MediaEngine.statsTimeSeries,
 		nativeStats: null,
+		connectionStats: MediaEngine.fluxerVoiceStats,
 		publisherTransport: MediaEngine.publisherTransport,
 		subscriberTransport: MediaEngine.subscriberTransport,
 		localParticipant,
@@ -521,7 +551,7 @@ export function collectStatsForNerdsSnapshot(): StatsForNerdsData {
 	return {
 		...voicePresentation,
 		connection: {
-			voiceServerEndpoint: MediaEngine.voiceServerEndpoint ?? 'n/a',
+			voiceServerEndpoint: (isActiveRoomFluxerVoice() ? null : MediaEngine.voiceServerEndpoint) ?? 'n/a',
 			reconnectionCount: MediaEngine.reconnectionCount,
 		},
 		audio: readVoiceInputDiagnostics(),
@@ -548,6 +578,7 @@ export function collectStatsForNerdsSnapshot(): StatsForNerdsData {
 			shareDesktopAudio: VoiceSettings.getShareDesktopAudio(),
 			shareAppAudio: VoiceSettings.getShareAppAudio(),
 			muteStreamAudio: VoiceSettings.getMuteStreamAudio(),
+			...loweredScreenShareFrameRate(),
 		},
 		screenShareAudioCapture: {
 			nativeCapture: getNativeAudioCaptureDiagnosticState(),
@@ -568,26 +599,77 @@ export function collectStatsForNerdsSnapshot(): StatsForNerdsData {
 	};
 }
 
+interface VoiceProtectionDiagnostics {
+	readonly mode: FluxerVoiceSessionDiagnostics['mediaProtection'];
+	readonly endToEndEncrypted: boolean;
+	readonly receiveOnly: boolean;
+	readonly publishGeneration: number;
+	readonly undecodableVideoCodecs: ReadonlyArray<string>;
+	readonly stageRole: FluxerVoiceStageRole | null;
+}
+
+function collectVoiceProtectionDiagnostics(): VoiceProtectionDiagnostics | null {
+	const session = activeFluxerVoiceSessionDiagnostics();
+	if (session === null) return null;
+	return {
+		mode: session.mediaProtection,
+		endToEndEncrypted: session.endToEndEncrypted,
+		receiveOnly: session.receiveOnly,
+		publishGeneration: session.publishGeneration,
+		undecodableVideoCodecs: session.undecodableVideoCodecs,
+		stageRole: activeFluxerVoiceStageRole(),
+	};
+}
+
+function collectVoiceEngineDiagnostics(): {
+	engine?: string;
+	protection?: VoiceProtectionDiagnostics;
+	connectTimeline: VoiceConnectTimelineSnapshot | null;
+	moves?: ReadonlyArray<FluxerVoiceMoveRecord>;
+} {
+	const engine = activeFluxerVoiceEngine();
+	const connectTimeline = voiceConnectTimeline.snapshot();
+	const moves = activeFluxerVoiceMoves();
+	if (engine === null) {
+		return {connectTimeline};
+	}
+	const protection = collectVoiceProtectionDiagnostics();
+	return {
+		engine,
+		...(protection === null ? {} : {protection}),
+		connectTimeline,
+		...(moves === null ? {} : {moves}),
+	};
+}
+
+export function voiceDiagnosticsHeader(): Record<string, unknown> {
+	return withoutPrivateVoiceFields({
+		schemaVersion: VOICE_DIAGNOSTICS_SCHEMA_VERSION,
+		createdAt: new Date().toISOString(),
+		...collectVoiceEngineDiagnostics(),
+		call: safeCollect(collectVoiceCallDiagnostics),
+	});
+}
+
 export async function buildStatsForNerdsCopyPayload(data: StatsForNerdsData): Promise<Record<string, unknown>> {
 	const [nativePlatform, displayShareEnvironment, permissions, mediaDevices, voiceSettings, desktop, codecs] =
 		await Promise.all([
 			getNativePlatform(),
-			getDisplayShareEnvironment().catch((error) => `error:${safeError(error).message ?? 'unknown'}`),
+			withTimeout('display share environment', getDisplayShareEnvironment()),
 			Promise.all([
-				queryPermission('microphone'),
-				queryPermission('camera'),
-				queryPermission('display-capture'),
-				queryPermission('speaker-selection'),
+				withTimeout('microphone permission', queryPermission('microphone')),
+				withTimeout('camera permission', queryPermission('camera')),
+				withTimeout('display capture permission', queryPermission('display-capture')),
+				withTimeout('speaker selection permission', queryPermission('speaker-selection')),
 			]),
-			collectMediaDevices(),
-			collectVoiceSettingsMetadata(),
+			withTimeout('media devices', collectMediaDevices()),
+			withTimeout('voice settings', collectVoiceSettingsMetadata()),
 			collectDesktopMetadata(),
 			collectCodecMetadata(),
 		]);
 	const [microphone, camera, displayCapture, speakerSelection] = permissions;
-	return {
-		schemaVersion: 1,
-		createdAt: new Date().toISOString(),
+	return withoutPrivateVoiceFields({
+		...voiceDiagnosticsHeader(),
 		statsForNerds: data,
 		app: {
 			nativePlatform,
@@ -604,6 +686,12 @@ export async function buildStatsForNerdsCopyPayload(data: StatsForNerdsData): Pr
 			displayCapture,
 			speakerSelection,
 		},
+		microphoneAccess: safeCollect(() => ({
+			appPermissionState: MediaPermission.getMicrophonePermissionState(),
+			explicitlyDenied: MediaPermission.isMicrophoneExplicitlyDenied(),
+			failureLatched: MediaEngine.isMicrophoneFailureLatched(),
+			lastAcquireFailure: lastMicrophoneAcquireFailure(),
+		})),
 		mediaDevices,
 		voiceSettings,
 		voiceSession: summarizeRoom(),
@@ -617,5 +705,5 @@ export async function buildStatsForNerdsCopyPayload(data: StatsForNerdsData): Pr
 		})),
 		voiceSubscriptionDebug: safeCollect(() => collectVoiceSubscriptionDebugReport()),
 		desktop,
-	};
+	});
 }

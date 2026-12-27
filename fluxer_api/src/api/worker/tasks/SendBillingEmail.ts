@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import {getBillingDocumentIssuer} from '@app/api/extension/ExtensionBillingDocuments';
 import {getEffectiveBillingConfig} from '@app/api/stripe/BillingConfigCache';
 import {getProductRegistry} from '@app/api/stripe/ProductRegistry';
 import {
@@ -36,9 +37,8 @@ export function createBillingEmailService(stripe: Stripe, addJob: WorkerTaskHelp
 		deps.emailService,
 		deps.cacheService,
 		getProductRegistry(),
-		deps.donationRepository,
-		deps.operatorPassRepository,
 		addJob,
+		getBillingDocumentIssuer(),
 	);
 }
 

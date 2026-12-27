@@ -3,6 +3,7 @@
 import Keybind from '@app/features/input/state/InputKeybind';
 import {Logger} from '@app/features/platform/utils/AppLogger';
 import {isAbortError} from '@app/features/platform/utils/PlatformHelpers';
+import {isFluxerVoiceCaptureActive} from '@app/features/voice/engine/fluxer_voice/FluxerVoiceCapture';
 import {
 	acquireVoiceInputSource,
 	discardVoiceInputContext,
@@ -71,7 +72,7 @@ function resolveVoiceInputConfig(): VoiceInputConfig {
 	);
 	return {
 		backend: profile.noiseSuppressionBackend,
-		inputVolumePercent: VoiceSettings.getInputVolume(),
+		inputVolumePercent: isFluxerVoiceCaptureActive() ? 100 : VoiceSettings.getInputVolume(),
 		gateEnabled: isVoiceActivityGateEnabled(),
 		gateAuto: profile.mode !== 'custom' || VoiceSettings.getVadAutoSensitivity(),
 		gateThresholdRms: getLocalSpeakingThresholdRms(VoiceSettings.getVadThreshold()),
@@ -185,11 +186,16 @@ export class VoiceInputGraph {
 		if (this.disposed || !this.sourceTrack) return;
 		const backend =
 			this.slot.key === 'passthrough' ? readCaptureNoiseSuppressionBackend(this.sourceTrack) : this.slot.key;
-		NoiseSuppressionAvailability.setVoiceInputRuntime(owner, backend, this.sourceTrack.getSettings(), this.context);
+		NoiseSuppressionAvailability.setVoiceInputRuntime(owner, backend, this.sourceTrack.getSettings());
 	}
 
 	private readLevelRms(): number {
 		return this.level?.rms ?? 0;
+	}
+
+	readGateOpen(): boolean | null {
+		if (!this.gateNode || !this.level?.gated) return null;
+		return this.level.open;
 	}
 
 	configure(): Promise<void> {
@@ -524,6 +530,11 @@ export class VoiceInputTrackProcessor implements TrackProcessor<Track.Kind.Audio
 
 	reportRuntime(): void {
 		if (this.state === 'live') this.graph?.reportRuntime(this);
+	}
+
+	readGateOpen(): boolean | null {
+		if (this.state !== 'live') return null;
+		return this.graph?.readGateOpen() ?? null;
 	}
 
 	private noteLevel(): void {

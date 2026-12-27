@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import {isKeyboardActivationKey} from '@app/features/input/utils/KeyboardUtils';
 import {remFromPx} from '@app/features/theme/layout/RemFromPx';
 import styles from '@app/features/ui/checkbox/Checkbox.module.css';
 import FocusRing from '@app/features/ui/focus_ring/FocusRing';
 import type {ValueOf} from '@fluxer/constants/src/ValueOf';
-import {CheckIcon} from '@phosphor-icons/react';
+import {CheckIcon, MinusIcon} from '@phosphor-icons/react';
 import * as CheckboxPrimitive from '@radix-ui/react-checkbox';
 import {clsx} from 'clsx';
 import {observer} from 'mobx-react-lite';
 import type React from 'react';
-import {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
+import {useCallback, useId, useMemo, useRef} from 'react';
 
-const LINK_SELECTOR = 'a[href], [role="link"]';
-const isLinkTarget = (target: EventTarget | null): target is Element =>
-	target instanceof Element && Boolean(target.closest(LINK_SELECTOR));
 const CheckboxTypes = {
 	BOX: 'box',
 	ROUND: 'round',
@@ -28,6 +24,7 @@ type CheckboxWrapperStyle = React.CSSProperties & {
 
 interface CheckboxBaseProps {
 	checked?: boolean;
+	indeterminate?: boolean;
 	disabled?: boolean;
 	readOnly?: boolean;
 	type?: CheckboxType;
@@ -41,6 +38,8 @@ interface CheckboxBaseProps {
 	'aria-label'?: string;
 	'aria-describedby'?: string;
 	'aria-hidden'?: boolean;
+	'aria-invalid'?: boolean;
+	'aria-required'?: boolean;
 }
 
 type CheckboxWithLabelProps = CheckboxBaseProps & {
@@ -59,6 +58,7 @@ type CheckboxProps = CheckboxWithLabelProps | CheckboxAccessibleProps | Checkbox
 export const Checkbox: React.FC<CheckboxProps> = observer(
 	({
 		checked = false,
+		indeterminate = false,
 		disabled = false,
 		readOnly = false,
 		type = CheckboxTypes.BOX,
@@ -73,10 +73,11 @@ export const Checkbox: React.FC<CheckboxProps> = observer(
 		'aria-label': ariaLabel,
 		'aria-describedby': ariaDescribedBy,
 		'aria-hidden': ariaHidden,
+		'aria-invalid': ariaInvalid,
+		'aria-required': ariaRequired,
 	}) => {
 		const rootRef = useRef<React.ComponentRef<typeof CheckboxPrimitive.Root>>(null);
 		const checkboxRef = useRef<HTMLLabelElement>(null);
-		const labelRef = useRef<HTMLDivElement>(null);
 		const actualSize = size === 'small' ? 18 : size;
 		const checkIconSize = Math.floor(actualSize * 0.75);
 		const actualSizeRem = remFromPx(actualSize);
@@ -88,9 +89,9 @@ export const Checkbox: React.FC<CheckboxProps> = observer(
 			[actualSizeRem],
 		);
 		const handleChange = useCallback(
-			(isSelected: boolean) => {
+			(isSelected: CheckboxPrimitive.CheckedState) => {
 				if (!disabled && !readOnly) {
-					onChange?.(isSelected);
+					onChange?.(isSelected === true);
 				}
 			},
 			[disabled, onChange, readOnly],
@@ -104,41 +105,7 @@ export const Checkbox: React.FC<CheckboxProps> = observer(
 			[disabled, noFocus, onFocus, readOnly],
 		);
 		const labelInteractive = !disabled && !readOnly && Boolean(children);
-		const [labelContainsLink, setLabelContainsLink] = useState(false);
-		useEffect(() => {
-			const container = labelRef.current;
-			const hasLink = Boolean(container?.querySelector(LINK_SELECTOR));
-			setLabelContainsLink((previous) => (previous === hasLink ? previous : hasLink));
-		}, [children]);
-		const labelHandlesFocus = labelInteractive && !labelContainsLink;
-		const labelFocusEnabled = labelHandlesFocus && !noFocus;
-		const labelTabIndex = labelHandlesFocus ? 0 : -1;
 
-		const handleLabelClick = useCallback(
-			(event: React.MouseEvent<HTMLDivElement>) => {
-				if (!labelInteractive) return;
-				if (isLinkTarget(event.target)) {
-					event.stopPropagation();
-					return;
-				}
-				event.preventDefault();
-				event.stopPropagation();
-				handleChange(!checked);
-				rootRef.current?.focus();
-			},
-			[checked, handleChange, labelInteractive],
-		);
-		const handleLabelKeyDown = useCallback(
-			(event: React.KeyboardEvent<HTMLDivElement>) => {
-				if (!labelInteractive || isLinkTarget(event.target)) return;
-				if (isKeyboardActivationKey(event.key)) {
-					event.preventDefault();
-					handleChange(!checked);
-					rootRef.current?.focus();
-				}
-			},
-			[checked, handleChange, labelInteractive],
-		);
 		const focusRingEnabled = !noFocus && !ariaHidden;
 		if (ariaHidden) {
 			return (
@@ -197,7 +164,7 @@ export const Checkbox: React.FC<CheckboxProps> = observer(
 				>
 					<CheckboxPrimitive.Root
 						ref={rootRef}
-						checked={checked}
+						checked={indeterminate && !checked ? 'indeterminate' : checked}
 						disabled={disabled}
 						onCheckedChange={handleChange}
 						onFocus={handleFocus}
@@ -205,12 +172,14 @@ export const Checkbox: React.FC<CheckboxProps> = observer(
 						className={clsx(
 							styles.checkbox,
 							type === CheckboxTypes.ROUND ? styles.round : styles.box,
-							checked && styles.checked,
+							(checked || indeterminate) && styles.checked,
 							variant === 'menu' && checked && styles.menuChecked,
 						)}
 						style={{width: actualSizeRem, height: actualSizeRem}}
 						aria-label={ariaLabel}
 						aria-describedby={ariaDescribedBy}
+						aria-invalid={ariaInvalid}
+						aria-required={ariaRequired}
 						tabIndex={0}
 						id={checkboxId}
 						data-flx="ui.checkbox.checkbox.checkbox.shortcut-key-down"
@@ -227,33 +196,25 @@ export const Checkbox: React.FC<CheckboxProps> = observer(
 									data-flx="ui.checkbox.checkbox.check-icon--2"
 								/>
 							)}
+							{indeterminate && !checked && (
+								<MinusIcon
+									size={checkIconSizeRem}
+									weight="bold"
+									className={styles.checkIcon}
+									data-flx="ui.checkbox.checkbox.minus-icon"
+								/>
+							)}
 						</CheckboxPrimitive.Indicator>
 					</CheckboxPrimitive.Root>
 					{children && (
-						<FocusRing
-							focusTarget={labelRef}
-							ringTarget={labelRef}
-							offset={-2}
-							ringClassName={styles.labelFocusRing}
-							enabled={labelFocusEnabled}
-							data-flx="ui.checkbox.checkbox.focus-ring--2"
+						<div
+							className={clsx(styles.label, labelInteractive && styles.labelInteractive)}
+							data-flx="ui.checkbox.checkbox.label"
 						>
-							<div
-								ref={labelRef}
-								className={clsx(styles.label, labelInteractive && styles.labelInteractive)}
-								tabIndex={labelTabIndex}
-								onClick={handleLabelClick}
-								onKeyDown={labelHandlesFocus ? handleLabelKeyDown : undefined}
-								role="checkbox"
-								aria-checked={checked}
-								aria-disabled={disabled || readOnly}
-								data-flx="ui.checkbox.checkbox.label"
-							>
-								<div className={styles.labelText} data-flx="ui.checkbox.checkbox.label-text">
-									{children}
-								</div>
+							<div className={styles.labelText} data-flx="ui.checkbox.checkbox.label-text">
+								{children}
 							</div>
-						</FocusRing>
+						</div>
 					)}
 				</label>
 			</FocusRing>

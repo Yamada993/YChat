@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import {PRODUCT_NAME} from '@app/features/app/config/I18nDisplayConstants';
+import {isDesktop} from '@app/features/ui/utils/NativeUtils';
 import type {SearchableSettingDescriptor} from '@app/features/user/components/settings_utils/search_index/SearchIndexTypes';
 import {
 	ALLOW_AV1_SCREEN_SHARE_DESCRIPTOR,
 	ALLOW_HEVC_SCREEN_SHARE_DESCRIPTOR,
 	ENCODER_PATH_DESCRIPTOR,
+	HIGH_PACKET_PRIORITY_DESCRIPTION_DESCRIPTOR,
+	HIGH_PACKET_PRIORITY_DESCRIPTOR,
 	SHOW_NEW_DEVICE_ALERTS_DESCRIPTOR,
 	STREAM_PREVIEW_DESCRIPTOR,
 } from '@app/features/user/utils/UserMessageDescriptors';
+import {showsFluxerVoiceSettings} from '@app/features/voice/engine/fluxer_voice/FluxerVoiceCapture';
+import {
+	VOICE_P2P_ALWAYS_AGREE_SETTING_DESCRIPTION_DESCRIPTOR,
+	VOICE_P2P_ALWAYS_AGREE_SETTING_DESCRIPTOR,
+} from '@app/features/voice/utils/VoiceMessageDescriptors';
 import {msg} from '@lingui/core/macro';
 
 const DEVICE_ALERTS_DESCRIPTOR = msg({
@@ -23,9 +31,29 @@ const NEW_MICROPHONE_DESCRIPTOR = msg({
 	message: 'New microphone',
 	comment: 'Settings search synonym. Used to match this term when the user types it in the settings search bar.',
 });
+const RESET_VOICE_SETTINGS_DESCRIPTOR = msg({
+	message: 'Reset voice and video settings',
+	comment: 'Settings search entry label. Labels the button that puts voice and video settings back to their defaults.',
+});
+const RESET_KEYWORD_DESCRIPTOR = msg({
+	message: 'Reset',
+	comment: 'Settings search synonym. Used to match this term when the user types it in the settings search bar.',
+});
+const DEFAULT_SETTINGS_KEYWORD_DESCRIPTOR = msg({
+	message: 'Default settings',
+	comment: 'Settings search synonym. Used to match this term when the user types it in the settings search bar.',
+});
+const PUT_VOICE_SETTINGS_BACK_TO_DEFAULTS_DESCRIPTOR = msg({
+	message: 'Put every voice and video setting back to its default',
+	comment: 'Settings search entry description. One-line summary of what the settings search entry controls.',
+});
 const PROMPT_WHEN_A_NEW_AUDIO_DEVICE_CONNECTS_DESCRIPTOR = msg({
 	message: 'Prompt for new audio devices',
 	comment: 'Settings search entry description. One-line summary of what the settings search entry controls.',
+});
+const PACKET_PRIORITY_KEYWORD_DESCRIPTOR = msg({
+	message: 'Packet priority',
+	comment: 'Settings search synonym. Used to match this term when the user types it in the settings search bar.',
 });
 const CONNECTION_VOLUME_CONTROLS_DESCRIPTOR = msg({
 	message: 'Connection volume controls',
@@ -89,7 +117,7 @@ const CHOOSE_THE_VIDEO_CODEC_FOR_SCREEN_SHARING_DESCRIPTOR = msg({
 });
 
 const ADVANCED_CODEC_COMPATIBILITY_NOTE_DESCRIPTOR = msg({
-	message: 'May cause compatibility issues for viewers. We’re working on improving this.',
+	message: "May cause compatibility issues for viewers. We're working on improving this.",
 	comment: 'Settings search entry description for the AV1 and H.265 screen-share opt-in toggles.',
 });
 const AV1_KEYWORD_DESCRIPTOR = msg({
@@ -142,6 +170,10 @@ const TUNE_LOW_LEVEL_SCREEN_SHARE_ENCODER_BEHAVIOR_FOR_THE_NEXT_STREAM_DESCRIPTO
 	message: 'Encoder path, SVC mode, and content hint',
 	comment: 'Settings search entry description. One-line summary of what the settings search entry controls.',
 });
+const PEER_TO_PEER_DESCRIPTOR = msg({
+	message: 'Peer-to-peer',
+	comment: 'Settings search synonym. Used to match this term when the user types it in the settings search bar.',
+});
 
 export const voiceVideoIndex: Array<SearchableSettingDescriptor> = [
 	{
@@ -153,6 +185,28 @@ export const voiceVideoIndex: Array<SearchableSettingDescriptor> = [
 		description: PROMPT_WHEN_A_NEW_AUDIO_DEVICE_CONNECTS_DESCRIPTOR,
 		audience: 'advanced',
 		tags: ['voice'],
+	},
+	{
+		id: 'voice-video-reset-settings',
+		tabType: 'voice_video',
+		sectionId: 'audio',
+		label: RESET_VOICE_SETTINGS_DESCRIPTOR,
+		keywords: [RESET_KEYWORD_DESCRIPTOR, DEFAULT_SETTINGS_KEYWORD_DESCRIPTOR],
+		description: PUT_VOICE_SETTINGS_BACK_TO_DEFAULTS_DESCRIPTOR,
+		audience: 'primary',
+		tags: ['voice'],
+		isVisible: () => showsFluxerVoiceSettings(),
+	},
+	{
+		id: 'voice-video-high-packet-priority',
+		tabType: 'voice_video',
+		sectionId: 'audio',
+		label: HIGH_PACKET_PRIORITY_DESCRIPTOR,
+		keywords: ['QoS', 'DSCP', PACKET_PRIORITY_KEYWORD_DESCRIPTOR],
+		description: HIGH_PACKET_PRIORITY_DESCRIPTION_DESCRIPTOR,
+		audience: 'advanced',
+		tags: ['voice', 'desktop'],
+		isVisible: () => isDesktop() && showsFluxerVoiceSettings(),
 	},
 	{
 		id: 'voice-video-connection-volume-controls',
@@ -234,5 +288,15 @@ export const voiceVideoIndex: Array<SearchableSettingDescriptor> = [
 		description: TUNE_LOW_LEVEL_SCREEN_SHARE_ENCODER_BEHAVIOR_FOR_THE_NEXT_STREAM_DESCRIPTOR,
 		audience: 'advanced',
 		tags: ['media', 'voice'],
+	},
+	{
+		id: 'voice-video-skip-p2p-join-confirm',
+		tabType: 'voice_video',
+		sectionId: 'in-call-behavior',
+		label: VOICE_P2P_ALWAYS_AGREE_SETTING_DESCRIPTOR,
+		keywords: [PEER_TO_PEER_DESCRIPTOR],
+		description: VOICE_P2P_ALWAYS_AGREE_SETTING_DESCRIPTION_DESCRIPTOR,
+		audience: 'primary',
+		tags: ['voice', 'privacy'],
 	},
 ];
