@@ -724,6 +724,7 @@ jobs:
     name: move v1 and latest to this release
     needs:
       - version
+      - image-index
       - publish
     if: ${{ always() && needs.image-index.result == 'success' && (needs.publish.result == 'success' || (inputs['docker-only'] && needs.publish.result == 'skipped')) }}
     runs-on: ubuntu-24.04
@@ -734,6 +735,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       COMMIT: ${{ needs.version.outputs.commit }}
+      DIGEST: ${{ needs.image-index.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -756,9 +758,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: move the tags to the images this release contains
-        run: >-
-          tools/ci/run.sh image-set
-          promote-release
-          --version "${VERSION}"
-          --commit "${COMMIT}"
-          --registry "ghcr.io/${GHCR_OWNER}"
+        run: |
+          set -euo pipefail
+
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid image digest: ${DIGEST}" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create \
+            --tag "${IMAGE}:latest" \
+            "${IMAGE}@${DIGEST}"
+
+          latest_digest="$(docker buildx imagetools inspect "${IMAGE}:latest" \
+            --format '{{json .Manifest}}' |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
+
+          if [[ "${latest_digest}" != "${DIGEST}" ]]; then
+            echo "${IMAGE}:latest points to ${latest_digest}, expected ${DIGEST}" >&2
+            exit 1
+          fi
+
+          echo "${IMAGE}:latest now points to ${DIGEST}"
