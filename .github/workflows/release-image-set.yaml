@@ -19,6 +19,11 @@ on:
         type: string
         required: false
         default: ""
+      docker-only:
+        description: Build and publish the Docker image without release artifacts
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   actions: read
@@ -184,6 +189,7 @@ jobs:
           retention-days: 7
 
   rexctl:
+    if: ${{ !inputs['docker-only'] }}
     name: build rexctl
     needs:
       - version
@@ -551,6 +557,7 @@ jobs:
           retention-days: 7
 
   chart:
+    if: ${{ !inputs['docker-only'] }}
     name: package and sign the chart
     needs:
       - version
@@ -623,6 +630,7 @@ jobs:
           retention-days: 7
 
   publish:
+    if: ${{ !inputs['docker-only'] }}
     name: publish the release
     needs:
       - version
@@ -717,6 +725,7 @@ jobs:
     needs:
       - version
       - publish
+    if: ${{ always() && needs.image-index.result == 'success' && (needs.publish.result == 'success' || (inputs['docker-only'] && needs.publish.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
